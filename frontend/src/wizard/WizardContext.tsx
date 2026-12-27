@@ -1,7 +1,8 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError, readStoredAuth } from '../api/http';
 import { useServices } from '../services';
+import { SUBSCRIPTION_TYPES } from '../api/types';
 import type {
   GymResponse,
   ProfileIds,
@@ -26,10 +27,23 @@ export const STEP_TITLES = [
   'Sessions',
 ];
 
+export const STEP: Record<string, number> = {
+  subscription: STEP_TITLES.indexOf('Subscription'),
+  gym: STEP_TITLES.indexOf('Gym'),
+  trainerProfile: STEP_TITLES.indexOf('Trainer Profile'),
+  participantProfile: STEP_TITLES.indexOf('Participant Profile'),
+  room: STEP_TITLES.indexOf('Room'),
+};
+
+export type ProfileKind = 'admin' | 'trainer' | 'participant';
+
+export type AdminPropagation = 'unknown' | 'waiting' | 'ready' | 'timed-out';
+
 export interface WizardState {
   step: number;
   form: Record<string, string>;
   profiles: ProfileIds;
+  adminPropagation: AdminPropagation;
   subscription: SubscriptionResponse | null;
   gyms: GymResponse[];
   gymId: string | null;
@@ -43,6 +57,9 @@ export interface WizardState {
   notice: string | null;
   waiting: string | null;
   waitFailed: boolean;
+  // The step whose cross-service wait timed out. Drives the Retry button so
+  // it retries the wait that actually failed, not whatever step is open.
+  waitFailureStep: number | null;
 }
 
 export interface CreateSessionValues {
@@ -55,11 +72,17 @@ export interface CreateSessionValues {
 }
 
 interface WizardContextValue extends WizardState {
+  adminPending: boolean;
+  // True while the Admin Profile propagation wait has timed out.
+  adminTimedOut: boolean;
+  // While the Admin Profile has not propagated, the Subscription step and
+  // the steps that depend on a Subscription (Gym) are blocked.
+  isStepBlocked: (step: number) => boolean;
   goTo: (step: number) => void;
   setForm: (key: string, value: string) => void;
   loadProfiles: () => Promise<void>;
   loadSubscription: () => Promise<void>;
-  createProfile: (kind: 'admin' | 'trainer' | 'participant') => Promise<void>;
+  createProfile: (kind: ProfileKind) => Promise<void>;
   createSubscription: () => Promise<void>;
   createGym: (name: string) => Promise<void>;
   selectGym: (id: string) => void;
@@ -79,6 +102,7 @@ const initialState: WizardState = {
   step: 0,
   form: {},
   profiles: {},
+  adminPropagation: 'unknown',
   subscription: null,
   gyms: [],
   gymId: null,
@@ -92,9 +116,20 @@ const initialState: WizardState = {
   notice: null,
   waiting: null,
   waitFailed: false,
+  waitFailureStep: null,
 };
 
+const PROFILE_LABELS = {
+  admin: 'Admin Profile',
+  trainer: 'Trainer Profile',
+  participant: 'Participant Profile',
+} as const;
+
 const WizardContext = createContext<WizardContextValue | null>(null);
+
+function errorDetail(error: ApiError, fallback: string): string {
+  return error.message && error.message !== 'Request failed' ? error.message : fallback;
+}
 
 export function useWizard(): WizardContextValue {
   const context = useContext(WizardContext);
@@ -107,6 +142,10 @@ export function useWizard(): WizardContextValue {
 export function WizardProvider({ children }: { children: ReactNode }) {
   const services = useServices();
   const [state, setState] = useState<WizardState>(initialState);
+  const profilesLoadId = useRef(0);
+  // Profile ids whose cross-service sync already completed, so that the
+  // same id is never waited for twice.
+  const syncedIds = useRef(new Set<string>());
 
   const update = (fn: (s: WizardState) => WizardState): void => {
     setState((current) => fn(current));
@@ -132,17 +171,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const runWait = async (
+    step: number,
     description: string,
     predicate: () => Promise<boolean> | boolean,
   ): Promise<boolean> => {
-    update((s) => ({ ...s, waiting: description, waitFailed: false }));
+    // A new wait supersedes any earlier failure: clear a stale timeout
+    // banner so the pending failure always refers to the wait in flight.
+    update((s) => ({ ...s, waiting: description, waitFailed: false, waitFailureStep: null }));
     try {
       await waitFor(predicate);
       update((s) => ({ ...s, waiting: null }));
       return true;
     } catch (error) {
       if (error instanceof PropagationTimeoutError) {
-        update((s) => ({ ...s, waiting: null, waitFailed: true }));
+        update((s) => ({ ...s, waiting: null, waitFailed: true, waitFailureStep: step }));
       } else {
         update((s) => ({ ...s, waiting: null }));
       }
@@ -163,9 +205,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     if (!user) {
       return;
     }
+    const requestId = ++profilesLoadId.current;
     try {
       const ids = await services.user.listProfiles(user.id);
-      if (ids) {
+      if (ids && requestId === profilesLoadId.current) {
+        // The profile list endpoint is the source of truth for the ids the
+        // User holds.
         update((s) => ({
           ...s,
           profiles: {
@@ -209,36 +254,50 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const ensureTrainerSynced = async (trainerId: string | null): Promise<boolean> => {
-    if (!trainerId) {
+  // Shared shape for "a Profile id must appear in a Session Reservation id
+  // projection before the dependent step can proceed".
+  const ensureIdSynced = async (
+    step: number,
+    label: string,
+    id: string | null,
+    listIds: () => Promise<string[] | null | undefined>,
+  ): Promise<boolean> => {
+    if (!id || syncedIds.current.has(id)) {
       return true;
     }
-    return runWait('Waiting for the Trainer Profile to sync', async () => {
-      const ids = await services.session.listTrainerIds();
-      return (ids ?? []).includes(trainerId as string);
+    const synced = await runWait(step, `Waiting for the ${label} to sync`, async () => {
+      const ids = await listIds();
+      return (ids ?? []).includes(id);
     });
+    if (synced) {
+      syncedIds.current.add(id);
+    }
+    return synced;
+  };
+
+  const ensureTrainerSynced = async (trainerId: string | null): Promise<boolean> => {
+    return ensureIdSynced(STEP.trainerProfile, 'Trainer Profile', trainerId, () =>
+      services.session.listTrainerIds(),
+    );
   };
 
   const ensureParticipantSynced = async (participantId: string | null): Promise<boolean> => {
-    if (!participantId) {
-      return true;
-    }
-    return runWait('Waiting for the Participant Profile to sync', async () => {
-      const ids = await services.session.listParticipantIds();
-      return (ids ?? []).includes(participantId as string);
-    });
+    return ensureIdSynced(STEP.participantProfile, 'Participant Profile', participantId, () =>
+      services.session.listParticipantIds(),
+    );
   };
 
   const retryWait = async (): Promise<void> => {
+    update((s) => ({ ...s, waitFailed: false }));
     const retryTasks: Record<number, () => Promise<unknown>> = {
-      2: async () => {
+      [STEP.subscription]: async () => {
         // Re-attempt Subscription creation (the Admin Profile may have
         // propagated since the previous attempt).
         await createSubscription();
       },
-      4: () => ensureTrainerSynced(state.trainerId),
-      5: () => ensureParticipantSynced(state.participantId),
-      7: () => ensureRoomSynced(state.roomId),
+      [STEP.trainerProfile]: () => ensureTrainerSynced(state.trainerId),
+      [STEP.participantProfile]: () => ensureParticipantSynced(state.participantId),
+      [STEP.room]: () => ensureRoomSynced(state.roomId),
     };
     const retryTask = retryTasks[state.step];
     if (retryTask) {
@@ -246,7 +305,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const createProfile = async (kind: 'admin' | 'trainer' | 'participant'): Promise<void> => {
+  const createProfile = async (kind: ProfileKind): Promise<void> => {
     const user = readStoredAuth();
     if (!user) {
       update((s) => ({ ...s, error: 'You must be signed in first.' }));
@@ -284,6 +343,10 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         patch.participantId = response.id;
       }
       update((s) => ({ ...s, ...patch }));
+      // Re-read the profile ids: the profile list endpoint is the source of
+      // truth for later steps, and this also supersedes any stale in-flight
+      // listing from before the profile was created.
+      await loadProfiles();
       if (kind === 'trainer') {
         await ensureTrainerSynced(response.id);
       }
@@ -291,6 +354,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         await ensureParticipantSynced(response.id);
       }
     } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        const detail = errorDetail(error, `${PROFILE_LABELS[kind]} already exists for this User`);
+        update((s) => ({ ...s, error: `Conflict: ${detail}` }));
+        await loadProfiles();
+        return;
+      }
+      if (error instanceof ApiError && error.status === 403) {
+        const detail = errorDetail(error, '');
+        update((s) => ({
+          ...s,
+          error: `403 Forbidden: the bearer token's user id does not match the route user id. Sign in again as the User the token belongs to.${detail ? ` (${detail})` : ''}`,
+        }));
+        return;
+      }
       applyError(error);
     }
   };
@@ -314,14 +391,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       return;
     }
     const subscriptionType = (state.form.subscriptionType as SubscriptionType) ?? 'Free';
+    if (!SUBSCRIPTION_TYPES.includes(subscriptionType)) {
+      update((s) => ({ ...s, error: `Invalid Subscription Type: ${subscriptionType}` }));
+      return;
+    }
     const adminId = state.profiles.adminId as string;
 
+    // POST /subscriptions returns 404 "Admin not found" until the
+    // AdminProfileCreated integration event creates the Admin record in
+    // Gym Management; that 404 is the signal that propagation is pending.
     const attempt = async (): Promise<SubscriptionResponse | undefined> => {
       try {
         return await services.gym.createSubscription({ subscriptionType, adminId });
       } catch (error) {
         if (error instanceof ApiError && error.status === 404) {
-          // Admin not found: the Admin record has not propagated yet.
           return undefined;
         }
         throw error;
@@ -332,23 +415,47 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     try {
       result = await attempt();
     } catch (error) {
+      if (error instanceof ApiError && error.status === 400) {
+        update((s) => ({
+          ...s,
+          error: `Invalid Subscription Type: ${errorDetail(error, 'Choose Free, Starter, or Pro')}`,
+        }));
+        return;
+      }
+      if (error instanceof ApiError && error.status === 409) {
+        update((s) => ({
+          ...s,
+          adminPropagation: 'ready',
+          error: errorDetail(error, 'This Admin already has a Subscription.'),
+        }));
+        // The Admin already holds a Subscription: display the existing one
+        // instead of leaving the step blank.
+        await loadSubscription();
+        return;
+      }
       applyError(error);
       return;
     }
     if (!result) {
-      const ok = await runWait('Waiting for the Admin Profile to propagate', async () => {
-        result = await attempt();
-        return result !== undefined;
-      });
+      update((s) => ({ ...s, adminPropagation: 'waiting' }));
+      const ok = await runWait(
+        STEP.subscription,
+        'Waiting for the Admin Profile to propagate to Gym Management',
+        async () => {
+          result = await attempt();
+          return result !== undefined;
+        },
+      );
       if (!ok || !result) {
         update((s) => ({
           ...s,
+          adminPropagation: 'timed-out',
           error: 'Could not create a Subscription: Admin not found (propagation timed out).',
         }));
         return;
       }
     }
-    update((s) => ({ ...s, subscription: result ?? null }));
+    update((s) => ({ ...s, adminPropagation: 'ready', subscription: result ?? null }));
   };
 
   const refreshGymData = async (): Promise<void> => {
@@ -424,7 +531,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     if (!roomId) {
       return true;
     }
-    return runWait('Waiting for the Room to sync', async () => {
+    return runWait(STEP.room, 'Waiting for the Room to sync', async () => {
       const gymId = state.gymId;
       if (!gymId) {
         return false;
@@ -592,8 +699,15 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const adminPending = state.adminPropagation === 'waiting' || state.adminPropagation === 'timed-out';
+  const isStepBlocked = (step: number): boolean =>
+    adminPending && (step === STEP.subscription || step === STEP.gym);
+
   const value: WizardContextValue = {
     ...state,
+    adminPending,
+    adminTimedOut: state.adminPropagation === 'timed-out',
+    isStepBlocked,
     goTo,
     setForm,
     loadProfiles,

@@ -54,16 +54,25 @@ export function Shell() {
         ) : null}
       </header>
       <nav className="stepper">
-        {STEP_TITLES.map((title, index) => (
-          <button
-            key={title}
-            type="button"
-            className={'stepper-button' + (index === wizard.step ? ' active' : '')}
-            onClick={() => wizard.goTo(index)}
-          >
-            {index + 1}. {title}
-          </button>
-        ))}
+        {STEP_TITLES.map((title, index) => {
+          const blocked = wizard.isStepBlocked(index);
+          return (
+            <button
+              key={title}
+              type="button"
+              className={'stepper-button' + (index === wizard.step ? ' active' : '')}
+              disabled={blocked}
+              title={
+                blocked
+                  ? 'Waiting for the Admin Profile to propagate to Gym Management'
+                  : undefined
+              }
+              onClick={() => wizard.goTo(index)}
+            >
+              {index + 1}. {title}
+            </button>
+          );
+        })}
       </nav>
       <main className="step-content">
         {renderStep(wizard.step)}
@@ -72,7 +81,9 @@ export function Shell() {
         {wizard.waiting ? <div className="form-waiting">{wizard.waiting}</div> : null}
         {wizard.waitFailed ? (
           <div className="form-error" role="alert">
-            Propagation timed out. Retry the wait for the record to appear.
+            {wizard.adminTimedOut
+              ? 'Propagation timed out while waiting for the Admin Profile to appear in Gym Management. Retry the wait.'
+              : 'Propagation timed out. Retry the wait for the record to appear.'}
             <button type="button" className="button" onClick={() => void wizard.retryWait()}>
               Retry
             </button>

@@ -1,4 +1,6 @@
-export type SubscriptionType = 'Free' | 'Starter' | 'Pro';
+export const SUBSCRIPTION_TYPES = ['Free', 'Starter', 'Pro'] as const;
+
+export type SubscriptionType = (typeof SUBSCRIPTION_TYPES)[number];
 
 export interface AuthResponse {
   id: string;

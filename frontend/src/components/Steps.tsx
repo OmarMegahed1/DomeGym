@@ -2,10 +2,8 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext';
 import { useServices } from '../services';
 import { useWizard } from '../wizard/WizardContext';
-import type { SessionResponse, SubscriptionType } from '../api/types';
-import type { SessionQuery } from '../api/types';
-
-const SUBSCRIPTION_TYPES: SubscriptionType[] = ['Free', 'Starter', 'Pro'];
+import { SUBSCRIPTION_TYPES } from '../api/types';
+import type { SessionResponse, SessionQuery, SubscriptionType } from '../api/types';
 
 const SUBSCRIPTION_CAPACITY_INFO: Record<SubscriptionType, string> = {
   Free: '1 gym, 1 room',
@@ -153,7 +151,11 @@ export function SubscriptionStep() {
         ))}
       </div>
       <p>Capacities: Free ({SUBSCRIPTION_CAPACITY_INFO.Free}), Starter ({SUBSCRIPTION_CAPACITY_INFO.Starter}), Pro ({SUBSCRIPTION_CAPACITY_INFO.Pro})</p>
-      <button type="button" onClick={() => void wizard.createSubscription()}>
+      <button
+        type="button"
+        disabled={wizard.adminPending}
+        onClick={() => void wizard.createSubscription()}
+      >
         Create Subscription
       </button>
       {wizard.subscription ? (
