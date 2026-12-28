@@ -88,6 +88,7 @@ export function createFakeServices(): FakeServices {
       categories: request.categories,
     } as SessionResponse)),
     createReservation: vi.fn(async () => undefined),
+    createParticipantReservation: vi.fn(async () => undefined),
     cancelReservation: vi.fn(async () => undefined),
     listParticipantSessions: vi.fn(async () => [] as SessionResponse[]),
     listTrainerIds: vi.fn(async () => ['trainer-1']),

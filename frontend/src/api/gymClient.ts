@@ -32,6 +32,7 @@ export interface SessionApi {
   getSession(roomId: string, sessionId: string): Promise<SessionResponse | undefined>;
   createSession(roomId: string, request: CreateSessionRequest): Promise<SessionResponse | undefined>;
   createReservation(sessionId: string, request: CreateReservationRequest): Promise<void | undefined>;
+  createParticipantReservation(participantId: string, sessionId: string): Promise<void | undefined>;
   cancelReservation(participantId: string, sessionId: string): Promise<void | undefined>;
   listParticipantSessions(participantId: string, query?: SessionQuery): Promise<SessionResponse[] | undefined>;
   listTrainerIds(): Promise<string[] | undefined>;
@@ -100,6 +101,12 @@ function buildQueryPath(path: string, query?: SessionQuery, includeCategories = 
   return params.size > 0 ? `${path}?${params.toString()}` : path;
 }
 
+// DELETE /participants/{participantId}/sessions/{sessionId}/reservation
+// and its POST twin share the same route template.
+function participantReservationPath(participantId: string, sessionId: string): string {
+  return `/participants/${participantId}/sessions/${sessionId}/reservation`;
+}
+
 export const sessionClient: SessionApi = {
   listRooms: (gymId) =>
     httpRequest<RoomResponse[]>({
@@ -133,11 +140,19 @@ export const sessionClient: SessionApi = {
       path: `/sessions/${sessionId}/reservations`,
       body: request,
     }),
+  // POST /participants/{participantId}/sessions/{sessionId}/reservation
+  // takes no request body.
+  createParticipantReservation: (participantId, sessionId) =>
+    httpRequest<void>({
+      method: 'POST',
+      baseUrl: SESSION_BASE,
+      path: participantReservationPath(participantId, sessionId),
+    }),
   cancelReservation: (participantId, sessionId) =>
     httpRequest<void>({
       method: 'DELETE',
       baseUrl: SESSION_BASE,
-      path: `/participants/${participantId}/sessions/${sessionId}/reservation`,
+      path: participantReservationPath(participantId, sessionId),
     }),
   listParticipantSessions: (participantId, query) =>
     httpRequest<SessionResponse[]>({
