@@ -25,6 +25,11 @@ public class AdminsRepository : IAdminsRepository
         return _dbContext.Admins.FirstOrDefaultAsync(admin => admin.Id == adminId);
     }
 
+    public Task<Admin?> GetByUserIdAsync(Guid userId)
+    {
+        return _dbContext.Admins.FirstOrDefaultAsync(admin => admin.UserId == userId);
+    }
+
     public async Task UpdateAsync(Admin admin)
     {
         _dbContext.Update(admin);

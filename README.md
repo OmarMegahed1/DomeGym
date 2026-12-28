@@ -171,7 +171,7 @@ flowchart BT
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/subscriptions` | POST, GET | Create or list subscriptions |
+| `/subscriptions` | POST, GET | Create a subscription, or list the calling admin's own subscription (JWT required) |
 | `/subscriptions/{subscriptionId}/gyms` | POST, GET | Create or list gyms |
 | `/subscriptions/{subscriptionId}/gyms/{gymId}` | GET | Get a gym |
 | `/subscriptions/{subscriptionId}/gyms/{gymId}/trainers` | POST | Add a trainer to a gym |
@@ -473,6 +473,8 @@ Rest Client variables are defined in [`.vscode/settings.json`](./.vscode/setting
 #### Authentication
 
 Profile endpoints require a JWT bearer token. The `userId` in the URL **must match** the `id` claim in the token — you can only create profiles for yourself. After login/register, update both `token` and `userId` in settings from the same response.
+
+`GET /subscriptions` (Gym Management) also requires the JWT: the `id` claim identifies the user, whose `Admin` record is resolved to return only that admin's own subscription (or an empty list if none).
 
 ---
 

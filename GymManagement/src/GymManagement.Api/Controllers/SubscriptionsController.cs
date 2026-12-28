@@ -42,8 +42,14 @@ public class SubscriptionsController : ApiController
     [HttpGet]
     public async Task<IActionResult> ListSubscriptions()
     {
-        // TODO: get user/admin id from token, for now, return all
-        var query = new ListSubscriptionsQuery();
+        var userIdClaim = HttpContext.User.Claims.FirstOrDefault(claim => claim.Type == "id");
+
+        if (userIdClaim is null || !Guid.TryParse(userIdClaim.Value, out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var query = new ListSubscriptionsQuery(userId);
 
         var listSubscriptionsResult = await _sender.Send(query);
 

@@ -1,1 +1,2 @@
 GET {{gym-host}}/subscriptions
+Authorization: Bearer {{token}}
