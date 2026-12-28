@@ -2,6 +2,15 @@ export const SUBSCRIPTION_TYPES = ['Free', 'Starter', 'Pro'] as const;
 
 export type SubscriptionType = (typeof SUBSCRIPTION_TYPES)[number];
 
+// The categories the Session service accepts (SessionCategory enum names).
+export const SESSION_CATEGORIES = ['Kickboxing', 'Functional', 'Zoomba', 'Pilates', 'Yoga'] as const;
+
+export type SessionCategory = (typeof SESSION_CATEGORIES)[number];
+
+export function isValidSessionCategory(category: string): boolean {
+  return (SESSION_CATEGORIES as readonly string[]).includes(category);
+}
+
 export interface AuthResponse {
   id: string;
   firstName: string;

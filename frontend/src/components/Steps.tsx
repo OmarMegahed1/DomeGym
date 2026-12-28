@@ -352,7 +352,9 @@ export function SessionStep() {
             }
             return (
               <ul>
+                <li>Session id: {session.id}</li>
                 <li>{session.name}</li>
+                <li>Description: {session.description}</li>
                 <li>Participants: {session.numParticipants} / {session.maxParticipants}</li>
                 <li>Start: {session.startDateTime}</li>
                 <li>End: {session.endDateTime}</li>
@@ -394,6 +396,16 @@ export function ReservationStep() {
           Participants: {selectedSession.numParticipants} / {selectedSession.maxParticipants}
         </p>
       ) : null}
+      <h3>Sessions you have reserved</h3>
+      {wizard.participantSessions.length > 0 ? (
+        <ul>
+          {wizard.participantSessions.map((session) => (
+            <li key={session.id}>{`${session.name} (participants: ${session.numParticipants}/${session.maxParticipants})`}</li>
+          ))}
+        </ul>
+      ) : (
+        <p>No reserved sessions yet.</p>
+      )}
       {selectedSessionId ? (
         <button type="button" onClick={() => void wizard.reserveSpot(selectedSessionId)}>
           Reserve a Spot

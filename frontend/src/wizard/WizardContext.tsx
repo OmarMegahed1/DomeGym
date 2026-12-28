@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError, readStoredAuth } from '../api/http';
 import { useServices } from '../services';
-import { SUBSCRIPTION_TYPES } from '../api/types';
+import { SUBSCRIPTION_TYPES, isValidSessionCategory } from '../api/types';
 import type {
   GymResponse,
   ProfileIds,
@@ -52,6 +52,9 @@ export interface WizardState {
   trainerId: string | null;
   participantId: string | null;
   sessions: SessionResponse[];
+  // Sessions the Participant has reserved (refreshed from
+  // GET /participants/{participantId}/sessions).
+  participantSessions: SessionResponse[];
   sessionId: string | null;
   error: string | null;
   notice: string | null;
@@ -111,6 +114,7 @@ const initialState: WizardState = {
   trainerId: null,
   participantId: null,
   sessions: [],
+  participantSessions: [],
   sessionId: null,
   error: null,
   notice: null,
@@ -129,6 +133,34 @@ const WizardContext = createContext<WizardContextValue | null>(null);
 
 function errorDetail(error: ApiError, fallback: string): string {
   return error.message && error.message !== 'Request failed' ? error.message : fallback;
+}
+
+/**
+ * Validates the Session form values before any API call: the name is
+ * required, the date-times must be present, on the same day, with the
+ * start before the end, and every category must be a known
+ * SessionCategory. Returns an inline error message, or null when valid.
+ */
+function validateSessionInput(values: CreateSessionValues): string | null {
+  if (!values.name.trim()) {
+    return 'Session name is required.';
+  }
+  if (!values.startDateTime || !values.endDateTime) {
+    return 'Start and end date-time are required.';
+  }
+  const start = new Date(values.startDateTime);
+  const end = new Date(values.endDateTime);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+    return 'Invalid date and time.';
+  }
+  if (start.getTime() >= end.getTime() || start.toDateString() !== end.toDateString()) {
+    return 'Invalid date and time.';
+  }
+  const invalidCategories = values.categories.filter((category) => !isValidSessionCategory(category));
+  if (invalidCategories.length > 0) {
+    return `Invalid category: ${invalidCategories.join(', ')}.`;
+  }
+  return null;
 }
 
 export function useWizard(): WizardContextValue {
@@ -170,6 +202,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Inline error for a known, already-formatted message (as opposed to
+  // applyError, which derives the message from an unknown error).
+  const setError = (message: string): void => {
+    update((s) => ({ ...s, error: message }));
+  };
+
   const runWait = async (
     step: number,
     description: string,
@@ -198,6 +236,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
 
   const setForm = (key: string, value: string): void => {
     update((s) => ({ ...s, form: { ...s.form, [key]: value } }));
+  };
+
+  const refreshParticipantSessions = async (
+    participantId: string | null = state.participantId,
+  ): Promise<void> => {
+    if (!participantId) {
+      return;
+    }
+    try {
+      const sessions = await services.session.listParticipantSessions(participantId);
+      update((s) => ({ ...s, participantSessions: sessions ?? [] }));
+    } catch {
+      // best-effort refresh
+    }
   };
 
   const loadProfiles = async (): Promise<void> => {
@@ -229,6 +281,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         if (ids.participantId) {
           await ensureParticipantSynced(ids.participantId);
         }
+        // Load the Participant's reserved Sessions (best-effort).
+        await refreshParticipantSessions(ids.participantId ?? null);
       }
     } catch {
       // profiles listing is best-effort
@@ -500,6 +554,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Select a Gym and a Trainer Profile first.' }));
       return;
     }
+    // The Trainer Profile must have propagated into Session
+    // Reservation before the Trainer can be scheduled in a Session there.
+    if (!(await ensureTrainerSynced(state.trainerId))) {
+      setError('Your Trainer Profile has not appeared in Session Reservation yet.');
+      return;
+    }
     try {
       // 200 with an empty body is a success (uniform success rule).
       await services.gym.addTrainer(
@@ -606,8 +666,20 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       }));
       return;
     }
-    if (!values.name.trim()) {
-      update((s) => ({ ...s, error: 'Session name is required.' }));
+    const validationError = validateSessionInput(values);
+    if (validationError) {
+      setError(validationError);
+      return;
+    }
+    // The Room must have propagated into Session Reservation and the
+    // Trainer Profile must have propagated before the Session can be
+    // scheduled (the service looks both records up).
+    if (!(await ensureRoomSynced(state.roomId))) {
+      setError('The selected Room has not appeared in Session Reservation yet.');
+      return;
+    }
+    if (!(await ensureTrainerSynced(state.trainerId))) {
+      setError('Your Trainer Profile has not appeared in Session Reservation yet.');
       return;
     }
     const request = {
@@ -630,22 +702,16 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const refreshParticipantSessions = async (): Promise<void> => {
-    if (!state.participantId) {
-      return;
-    }
-    try {
-      const sessions = await services.session.listParticipantSessions(state.participantId);
-      update((s) => ({ ...s, sessions: sessions ?? [] }));
-    } catch {
-      // best-effort refresh
-    }
-  };
-
   const reserveSpot = async (sessionId: string): Promise<void> => {
     const participantId = state.participantId;
     if (!participantId) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
+      return;
+    }
+    // The Participant Profile must have propagated into Session
+    // Reservation before a reservation can be made.
+    if (!(await ensureParticipantSynced(participantId))) {
+      setError('Your Participant Profile has not appeared in Session Reservation yet.');
       return;
     }
     try {
@@ -676,13 +742,15 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
       return;
     }
+    // The Participant Profile must have propagated into Session
+    // Reservation before a reservation can be cancelled.
+    if (!(await ensureParticipantSynced(participantId))) {
+      setError('Your Participant Profile has not appeared in Session Reservation yet.');
+      return;
+    }
     try {
       await services.session.cancelReservation(participantId, sessionId);
-      update((s) => ({
-        ...s,
-        notice: 'Your reservation is cancelled.',
-        sessionId: null,
-      }));
+      update((s) => ({ ...s, notice: 'Your reservation is cancelled.' }));
       if (state.roomId) {
         const session = await services.session.getSession(state.roomId, sessionId);
         if (session) {
