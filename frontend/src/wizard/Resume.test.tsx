@@ -1,36 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
-import { ApiError } from '../api/http';
+import { screen, waitFor } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock, seedAuth } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
-
-function asMock(fn: unknown): ReturnType<typeof vi.fn> {
-  return fn as ReturnType<typeof vi.fn>;
-}
-
-function seedAuth() {
-  window.localStorage.setItem(
-    'domegym.auth',
-    JSON.stringify({ id: 'user-1', firstName: 'T', lastName: 'U', email: 't@e.com', token: 't' }),
-  );
-}
+import { ApiError } from '../api/http';
 
 describe('resume and inline errors', () => {
   beforeEach(() => {
@@ -62,5 +36,50 @@ describe('resume and inline errors', () => {
     await userEvent.click(screen.getByRole('button', { name: /3\. Subscription/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Create Subscription' }));
     expect(await screen.findByText('Already has a Subscription')).toBeInTheDocument();
+  });
+
+  it('restores the signed-in User and stored JWT after a page reload', async () => {
+    const services = createFakeServices();
+    // Simulate a completed prior session: both persistence keys were set at
+    // sign-in time and survive the reload.
+    seedAuth();
+    window.localStorage.setItem('domegym.token', 'token-1');
+    const firstRender = renderApp(services);
+
+    // The restored session drives the profile listing on mount.
+    await waitFor(() => expect(asMock(services.user.listProfiles)).toHaveBeenCalled());
+    expect((await screen.findAllByText(/Signed in as Test User/)).length).toBeGreaterThan(0);
+
+    // Simulate a reload: unmount everything; localStorage survives, so a
+    // fresh app instance must resume from it.
+    firstRender.unmount();
+
+    const secondServices = createFakeServices();
+    renderApp(secondServices);
+    expect((await screen.findAllByText(/Signed in as Test User/)).length).toBeGreaterThan(0);
+    // The stored session is intact and still usable for authenticated calls.
+    expect(window.localStorage.getItem('domegym.token')).toBe('token-1');
+    expect(window.localStorage.getItem('domegym.auth')).toBeTruthy();
+  });
+
+  it('logs out and clears the stored JWT', async () => {
+    const services = createFakeServices();
+    const firstRender = renderApp(services);
+
+    expect((await screen.findAllByText(/Signed in as Test User/)).length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole('button', { name: 'Log out' }));
+
+    // The signed-in chrome is gone from the header.
+    await waitFor(() =>
+      expect(screen.queryAllByText(/Signed in as Test User/)).toHaveLength(0),
+    );
+    // The stored JWT and auth are cleared, so a fresh app has to sign in again.
+    expect(window.localStorage.getItem('domegym.token')).toBeNull();
+    expect(window.localStorage.getItem('domegym.auth')).toBeNull();
+    firstRender.unmount();
+    const secondRender = renderApp(createFakeServices());
+    expect(
+      await secondRender.findByRole('button', { name: 'Register' }),
+    ).toBeInTheDocument();
   });
 });

@@ -1,36 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock, seedAuth, goToSessionStep, fillSessionForm } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
 import type { SessionResponse } from '../api/types';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
-
-function asMock(fn: unknown): ReturnType<typeof vi.fn> {
-  return fn as ReturnType<typeof vi.fn>;
-}
-
-function seedAuth() {
-  window.localStorage.setItem(
-    'domegym.auth',
-    JSON.stringify({ id: 'user-1', firstName: 'T', lastName: 'U', email: 't@e.com', token: 't' }),
-  );
-}
 
 function sessionOf(over: Partial<SessionResponse> = {}): SessionResponse {
   return {
@@ -44,58 +18,6 @@ function sessionOf(over: Partial<SessionResponse> = {}): SessionResponse {
     categories: ['Yoga'],
     ...over,
   };
-}
-
-// Makes the first call to `mock` hang until `release` is invoked, and
-// returns the ids afterwards.
-function gateFirstCall(
-  mock: ReturnType<typeof vi.fn>,
-  ids: string[],
-): { release: () => void } {
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  let calls = 0;
-  mock.mockImplementation(async () => {
-    if (++calls === 1) {
-      await gate;
-    }
-    return ids;
-  });
-  return { release };
-}
-
-// Walks the wizard to the Session step (profiles, Subscription, Gym, Room
-// are all created or restored from the fakes), leaving a Room selected.
-async function goToSessionStep() {
-  await userEvent.click(screen.getByRole('button', { name: /2\. My Profiles/ }));
-  expect(await screen.findByText(/Admin Profile: admin-1/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: /3\. Subscription/ }));
-  await userEvent.click(screen.getByRole('button', { name: 'Pro' }));
-  await userEvent.click(screen.getByRole('button', { name: 'Create Subscription' }));
-  expect(await screen.findByText(/Subscription created: id=sub-1, type=Pro/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
-  await userEvent.type(screen.getByLabelText(/Gym name/i), 'Gym A');
-  await userEvent.click(screen.getByRole('button', { name: 'Create Gym' }));
-  expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
-  await userEvent.type(screen.getByLabelText(/Room name/i), 'Room A');
-  await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
-  expect(await screen.findByText(/Room A/)).toBeInTheDocument();
-  // Move on to the Session step.
-  await userEvent.click(screen.getByRole('button', { name: /9\. Session/ }));
-}
-
-async function fillSessionForm(overrides: Record<string, string> = {}) {
-  await userEvent.type(screen.getByLabelText('Name'), overrides.name ?? 'Yoga class');
-  await userEvent.type(screen.getByLabelText('Description'), overrides.description ?? 'desc');
-  const maxInput = screen.getByLabelText('Maximum participants');
-  await userEvent.clear(maxInput);
-  await userEvent.type(maxInput, overrides.maxParticipants ?? '10');
-  await userEvent.type(screen.getByLabelText('Start date-time'), overrides.startDateTime ?? '2026-01-01T10:00');
-  await userEvent.type(screen.getByLabelText('End date-time'), overrides.endDateTime ?? '2026-01-01T11:00');
-  await userEvent.type(screen.getByLabelText('Categories (comma separated)'), overrides.categories ?? 'Yoga');
 }
 
 describe('Participant Profile and Session scheduling', () => {
@@ -169,36 +91,6 @@ describe('Participant Profile and Session scheduling', () => {
 
     expect(await screen.findByText('Invalid date and time.')).toBeInTheDocument();
     expect(services.session.createSession).not.toHaveBeenCalled();
-  });
-
-  it('waits for the Trainer Profile to propagate before the Session step can be used', async () => {
-    const services = createFakeServices();
-    const gate = gateFirstCall(asMock(services.session.listTrainerIds), ['trainer-1']);
-
-    renderApp(services);
-    // The profile list already returns the Trainer Profile id, but the
-    // id must first appear in Session Reservation.
-    expect(await screen.findByText('Waiting for the Trainer Profile to sync')).toBeInTheDocument();
-
-    gate.release();
-    await waitFor(() =>
-      expect(screen.queryByText('Waiting for the Trainer Profile to sync')).not.toBeInTheDocument(),
-    );
-  });
-
-  it('waits for the Participant Profile to propagate before a reservation can be made', async () => {
-    const services = createFakeServices();
-    const gate = gateFirstCall(asMock(services.session.listParticipantIds), ['participant-1']);
-
-    renderApp(services);
-    // The profile list already returns the Participant Profile id, but
-    // the id must first appear in Session Reservation.
-    expect(await screen.findByText('Waiting for the Participant Profile to sync')).toBeInTheDocument();
-
-    gate.release();
-    await waitFor(() =>
-      expect(screen.queryByText('Waiting for the Participant Profile to sync')).not.toBeInTheDocument(),
-    );
   });
 
   it('reserves a spot in a Session and refreshes the Session participant count', async () => {

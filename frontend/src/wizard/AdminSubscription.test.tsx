@@ -1,36 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
+import { screen, waitFor } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock, seedAuth } from '../test/testUtils';
 import { ApiError } from '../api/http';
 import { setWaitConfig } from '../wizard/wait';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
-
-function asServiceMock(fn: unknown): ReturnType<typeof vi.fn> {
-  return fn as ReturnType<typeof vi.fn>;
-}
-
-function seedAuth() {
-  window.localStorage.setItem(
-    'domegym.auth',
-    JSON.stringify({ id: 'user-1', firstName: 'Test', lastName: 'User', email: 'test@example.com', token: 'token-1' }),
-  );
-}
 
 describe('Admin Profile and Subscription', () => {
   beforeEach(() => {
@@ -42,12 +16,12 @@ describe('Admin Profile and Subscription', () => {
   it('creates an Admin Profile for the signed-in User and reads its id from the profile list endpoint', async () => {
     const services = createFakeServices();
     let persistedAdminId: string | undefined;
-    asServiceMock(services.user.listProfiles).mockImplementation(async () => ({
+    asMock(services.user.listProfiles).mockImplementation(async () => ({
       adminId: persistedAdminId,
       participantId: 'participant-1',
       trainerId: 'trainer-1',
     }));
-    asServiceMock(services.user.createAdminProfile).mockImplementation(async (userId: string) => {
+    asMock(services.user.createAdminProfile).mockImplementation(async (userId: string) => {
       expect(userId).toBe('user-1');
       persistedAdminId = 'admin-created';
       return { id: 'admin-created' };
@@ -65,8 +39,8 @@ describe('Admin Profile and Subscription', () => {
 
   it('shows an inline conflict error when creating a duplicate Admin Profile', async () => {
     const services = createFakeServices();
-    asServiceMock(services.user.listProfiles).mockResolvedValue({});
-    asServiceMock(services.user.createAdminProfile).mockRejectedValue(
+    asMock(services.user.listProfiles).mockResolvedValue({});
+    asMock(services.user.createAdminProfile).mockRejectedValue(
       new ApiError(409, 'Request failed'),
     );
 
@@ -79,8 +53,8 @@ describe('Admin Profile and Subscription', () => {
 
   it('explains a 403 token/userId mismatch inline', async () => {
     const services = createFakeServices();
-    asServiceMock(services.user.listProfiles).mockResolvedValue({});
-    asServiceMock(services.user.createAdminProfile).mockRejectedValue(
+    asMock(services.user.listProfiles).mockResolvedValue({});
+    asMock(services.user.createAdminProfile).mockRejectedValue(
       new ApiError(403, 'You are not authorized to create an admin profile for this user'),
     );
 
@@ -99,7 +73,7 @@ describe('Admin Profile and Subscription', () => {
       resolveSubscription = resolve;
     });
     let firstCall = true;
-    asServiceMock(services.gym.createSubscription).mockImplementation(async () => {
+    asMock(services.gym.createSubscription).mockImplementation(async () => {
       if (firstCall) {
         firstCall = false;
         throw new ApiError(404, 'Admin not found');
@@ -132,7 +106,7 @@ describe('Admin Profile and Subscription', () => {
 
   it('offers a retry when waiting for the Admin record times out', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(404, 'Admin not found'),
     );
 
@@ -147,7 +121,7 @@ describe('Admin Profile and Subscription', () => {
     expect(screen.getByRole('button', { name: /3\. Subscription/ })).toBeDisabled();
     expect(screen.getByRole('button', { name: /4\. Gym/ })).toBeDisabled();
 
-    asServiceMock(services.gym.createSubscription).mockResolvedValue({ id: 'sub-1', subscriptionType: 'Pro' });
+    asMock(services.gym.createSubscription).mockResolvedValue({ id: 'sub-1', subscriptionType: 'Pro' });
     await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(await screen.findByText(/Subscription created: id=sub-1, type=Pro/)).toBeInTheDocument();
     expect(screen.queryByText(/Propagation timed out/)).not.toBeInTheDocument();
@@ -171,7 +145,7 @@ describe('Admin Profile and Subscription', () => {
 
   it('shows an inline error for an invalid Subscription Type', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(400, 'Request failed'),
     );
     renderApp(services);
@@ -184,7 +158,7 @@ describe('Admin Profile and Subscription', () => {
 
   it('shows an inline error when the Admin record never propagates', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(404, 'Admin not found'),
     );
     renderApp(services);
@@ -197,7 +171,7 @@ describe('Admin Profile and Subscription', () => {
 
   it('shows an inline error when the Admin already has a Subscription', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(409, 'Admin already has active subscription'),
     );
     renderApp(services);
@@ -210,13 +184,13 @@ describe('Admin Profile and Subscription', () => {
 
   it('displays the existing Subscription when creation is refused as a duplicate', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(409, 'Admin already has active subscription'),
     );
     // The mount-time fetch finds no Subscription yet; the refetch after the
     // 409 finds the one the Admin already holds.
     let listCalls = 0;
-    asServiceMock(services.gym.listSubscriptions).mockImplementation(async () => {
+    asMock(services.gym.listSubscriptions).mockImplementation(async () => {
       listCalls += 1;
       return listCalls > 1 ? [{ id: 'sub-1', subscriptionType: 'Pro' }] : [];
     });
@@ -230,17 +204,26 @@ describe('Admin Profile and Subscription', () => {
     expect(await screen.findByText(/Subscription created: id=sub-1, type=Pro/)).toBeInTheDocument();
   });
 
-  it('clears a stale Admin propagation timeout banner when a new wait starts', async () => {
+  it('clears a stale Admin propagation timeout banner when profile creation starts a new wait', async () => {
     const services = createFakeServices();
-    asServiceMock(services.gym.createSubscription).mockRejectedValue(
+    asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(404, 'Admin not found'),
     );
-    asServiceMock(services.user.listProfiles).mockResolvedValue({ adminId: 'admin-1' });
-    asServiceMock(services.user.createTrainerProfile).mockResolvedValue({ id: 'trainer-created' });
-    // The created Trainer Profile never appears in the id projection, so the
-    // Trainer wait times out too; the point is that it replaces the stale
-    // Admin timeout banner while it is in flight.
-    asServiceMock(services.session.listTrainerIds).mockResolvedValue([]);
+    // Only the Admin Profile exists; creating the Trainer Profile
+    // triggers the Trainer sync wait (gated below) which never completes.
+    asMock(services.user.listProfiles).mockResolvedValue({ adminId: 'admin-1' });
+    asMock(services.user.createTrainerProfile).mockResolvedValue({ id: 'trainer-created' });
+    let releaseTrainer!: () => void;
+    const trainerGate = new Promise<void>((resolve) => {
+      releaseTrainer = resolve;
+    });
+    let trainerCalls = 0;
+    asMock(services.session.listTrainerIds).mockImplementation(async () => {
+      if (++trainerCalls === 1) {
+        await trainerGate;
+      }
+      return ['trainer-created'];
+    });
 
     renderApp(services);
 
@@ -253,9 +236,17 @@ describe('Admin Profile and Subscription', () => {
     await userEvent.click(screen.getByRole('button', { name: /5\. Trainer Profile/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Create Trainer Profile' }));
 
-    expect(await screen.findByText(/Waiting for the Trainer Profile to sync/)).toBeInTheDocument();
+    expect(await screen.findByText('Waiting for the Trainer Profile to sync')).toBeInTheDocument();
+    // The stale Admin timeout banner is replaced by the wait in flight.
     expect(
       screen.queryByText(/while waiting for the Admin Profile to appear/),
     ).not.toBeInTheDocument();
+    // Leave the gated poll outstanding so the test does not hang.
+    releaseTrainer();
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Waiting for the Trainer Profile to sync/),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

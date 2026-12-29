@@ -137,9 +137,10 @@ function errorDetail(error: ApiError, fallback: string): string {
 
 /**
  * Validates the Session form values before any API call: the name is
- * required, the date-times must be present, on the same day, with the
- * start before the end, and every category must be a known
- * SessionCategory. Returns an inline error message, or null when valid.
+ * required, the date-times must be present with the start before the
+ * end, and every category must be a known SessionCategory. Returns an
+ * inline error message, or null when valid. Date-time validity beyond
+ * "start before end" is left to the service's 400 response (story 36).
  */
 function validateSessionInput(values: CreateSessionValues): string | null {
   if (!values.name.trim()) {
@@ -153,7 +154,7 @@ function validateSessionInput(values: CreateSessionValues): string | null {
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
     return 'Invalid date and time.';
   }
-  if (start.getTime() >= end.getTime() || start.toDateString() !== end.toDateString()) {
+  if (start.getTime() >= end.getTime()) {
     return 'Invalid date and time.';
   }
   const invalidCategories = values.categories.filter((category) => !isValidSessionCategory(category));
@@ -273,14 +274,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
           participantId: ids.participantId ?? null,
           trainerId: ids.trainerId ?? null,
         }));
-        // Wait for the loaded Trainer/Participant Profile ids to appear
-        // in the Session Reservation id projections.
-        if (ids.trainerId) {
-          await ensureTrainerSynced(ids.trainerId);
-        }
-        if (ids.participantId) {
-          await ensureParticipantSynced(ids.participantId);
-        }
+        // No cross-service sync waits are started here on purpose: a
+        // returning User's profiles are already known to be (or not to
+        // be) synced, and pre-waiting on restored ids surfaces spurious
+        // "Propagation timed out" banners on load. Sync waits run only
+        // when the dependent action is taken (creating the profile,
+        // adding the Trainer, scheduling, or reserving).
         // Load the Participant's reserved Sessions (best-effort).
         await refreshParticipantSessions(ids.participantId ?? null);
       }
@@ -538,7 +537,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       if (!gym) {
         throw new ApiError(500, 'Gym creation failed');
       }
-      update((s) => ({ ...s, gyms: [...s.gyms, gym], gymId: gym.id }));
+      // Optimistic, idempotent add: surface the Gym immediately without ever
+      // rendering it twice (the refetch below is authoritative).
+      update((s) => ({
+        ...s,
+        gyms: [...s.gyms.filter((g) => g.id !== gym.id), gym],
+        gymId: gym.id,
+      }));
       await refreshGymData();
     } catch (error) {
       applyError(error);
@@ -554,14 +559,10 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Select a Gym and a Trainer Profile first.' }));
       return;
     }
-    // The Trainer Profile must have propagated into Session
-    // Reservation before the Trainer can be scheduled in a Session there.
-    if (!(await ensureTrainerSynced(state.trainerId))) {
-      setError('Your Trainer Profile has not appeared in Session Reservation yet.');
-      return;
-    }
     try {
-      // 200 with an empty body is a success (uniform success rule).
+      // 200 with an empty body is a success (uniform success rule). The
+      // Gym Management endpoint does not look the Trainer up in Session
+      // Reservation, so there is no propagation wait to perform here.
       await services.gym.addTrainer(
         state.subscription?.id ?? '',
         state.gymId,
@@ -658,6 +659,26 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  // Shared post-204 flow for the reservation endpoints, which return no
+  // body: the only observable effect is the Session's participant count,
+  // so refetch the Session (when its Room is known) and the lists.
+  const refreshAfterReservationChange = async (
+    targetRoomId: string | null,
+    sessionId: string,
+  ): Promise<void> => {
+    if (targetRoomId) {
+      const session = await services.session.getSession(targetRoomId, sessionId);
+      if (session) {
+        update((s) => ({
+          ...s,
+          sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
+        }));
+      }
+    }
+    await refreshSessions();
+    await refreshParticipantSessions();
+  };
+
   const createSession = async (values: CreateSessionValues): Promise<void> => {
     if (!state.roomId || !state.trainerId) {
       update((s) => ({
@@ -708,29 +729,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
       return;
     }
-    // The Participant Profile must have propagated into Session
-    // Reservation before a reservation can be made.
-    if (!(await ensureParticipantSynced(participantId))) {
-      setError('Your Participant Profile has not appeared in Session Reservation yet.');
-      return;
-    }
     try {
-      // The endpoint returns no body (204); a success with no created
-      // entity means we must refetch the session to refresh the
-      // participant count.
+      // The endpoint returns no body (204); the Session participant
+      // count is refreshed from the refetched data. A participant that
+      // has not propagated yet is reported by the service's 404.
       await services.session.createReservation(sessionId, { participantId });
       update((s) => ({ ...s, notice: 'Your spot in the Session is reserved.' }));
-      if (state.roomId) {
-        const session = await services.session.getSession(state.roomId, sessionId);
-        if (session) {
-          update((s) => ({
-            ...s,
-            sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
-          }));
-        }
-      }
-      await refreshSessions();
-      await refreshParticipantSessions();
+      await refreshAfterReservationChange(state.roomId, sessionId);
     } catch (error) {
       applyError(error);
     }
@@ -742,26 +747,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
       return;
     }
-    // The Participant Profile must have propagated into Session
-    // Reservation before a reservation can be cancelled.
-    if (!(await ensureParticipantSynced(participantId))) {
-      setError('Your Participant Profile has not appeared in Session Reservation yet.');
-      return;
-    }
     try {
+      // The endpoint returns no body (204) and the refetch below
+      // restores the pre-reservation counts.
       await services.session.cancelReservation(participantId, sessionId);
       update((s) => ({ ...s, notice: 'Your reservation is cancelled.' }));
-      if (state.roomId) {
-        const session = await services.session.getSession(state.roomId, sessionId);
-        if (session) {
-          update((s) => ({
-            ...s,
-            sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
-          }));
-        }
-      }
-      await refreshSessions();
-      await refreshParticipantSessions();
+      await refreshAfterReservationChange(state.roomId, sessionId);
     } catch (error) {
       applyError(error);
     }

@@ -1,7 +1,9 @@
 import { createContext, useContext } from 'react';
 import type { ReactNode } from 'react';
-import { gymClient, sessionClient } from './api/gymClient';
-import type { GymApi, SessionApi } from './api/gymClient';
+import { gymClient } from './api/gymClient';
+import type { GymApi } from './api/gymClient';
+import { sessionClient } from './api/sessionClient';
+import type { SessionApi } from './api/sessionClient';
 import type { UserApi } from './api/userClient';
 import { userClient } from './api/userClient';
 

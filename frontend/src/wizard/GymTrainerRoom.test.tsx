@@ -1,36 +1,10 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
-import { ApiError } from '../api/http';
+import { screen, waitFor } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock, seedAuth } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
-
-function asMock(fn: unknown): ReturnType<typeof vi.fn> {
-  return fn as ReturnType<typeof vi.fn>;
-}
-
-function seedAuth() {
-  window.localStorage.setItem(
-    'domegym.auth',
-    JSON.stringify({ id: 'user-1', firstName: 'Test', lastName: 'User', email: 'test@example.com', token: 'token-1' }),
-  );
-}
+import { ApiError } from '../api/http';
 
 // A restored Subscription so the Gym/room steps have something to hang off.
 const PRO_SUB: { id: string; subscriptionType: string }[] = [
@@ -170,15 +144,15 @@ describe('Gym, Trainer Profile, and Room', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
     expect(services.gym.createRoom).toHaveBeenCalledWith('gym-1', { name: 'Studio 1' });
 
-    // While the Room is still unpropagated, the wait status is visible and
-    // the wait is polling the room list (rendered by the step and the shell).
-    expect((await screen.findAllByText('Waiting for the Room to sync')).length).toBeGreaterThan(0);
+    // While the Room is still unpropagated, the wait status is visible
+    // (rendered once, by the shell).
+    expect(await screen.findByText('Waiting for the Room to sync')).toBeInTheDocument();
 
     propagate();
     // The wait completes once the Room appears in the room list; the wait
     // status is cleared and the Room shows up in the list of the selected Gym.
     expect(await screen.findByText(/Studio 1 \(id: room-c\)/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryAllByText('Waiting for the Room to sync')).toHaveLength(0));
+    await waitFor(() => expect(screen.queryByText('Waiting for the Room to sync')).not.toBeInTheDocument());
     expect(screen.queryAllByRole('alert')).toHaveLength(0);
   });
 
@@ -198,5 +172,42 @@ describe('Gym, Trainer Profile, and Room', () => {
     await userEvent.type(screen.getByLabelText(/Room name/i), 'Overflow Room');
     await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
     expect(await screen.findByText(/room limit/i)).toBeInTheDocument();
+  });
+
+  it('shows an inline error when the Sessions browse search fails', async () => {
+    const services = createFakeServices();
+    // A restored Subscription so the browse step can list the Gym.
+    asMock(services.gym.listSubscriptions).mockResolvedValue(PRO_SUB);
+    renderApp(services);
+    await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
+    // Wait for the Gym to appear in the browse select before searching.
+    await screen.findByText('Gym A');
+    await userEvent.selectOptions(screen.getByLabelText('Gym'), 'gym-1');
+
+    // A failing browse shows the service error inline (story 44).
+    asMock(services.session.listSessions).mockRejectedValue(
+      new ApiError(500, 'The session list is unavailable'),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(
+      await screen.findByText('The session list is unavailable'),
+    ).toBeInTheDocument();
+
+    // A successful search clears the error and shows the results.
+    asMock(services.session.listSessions).mockResolvedValue([
+      {
+        id: 'session-1',
+        name: 'Yoga',
+        description: 'desc',
+        numParticipants: 0,
+        maxParticipants: 10,
+        startDateTime: '2026-01-01T10:00',
+        endDateTime: '2026-01-01T11:00',
+        categories: ['Yoga'],
+      },
+    ]);
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+    expect(await screen.findByText(/Yoga \(participants: 0\/10\)/)).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

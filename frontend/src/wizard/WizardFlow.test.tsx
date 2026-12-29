@@ -1,37 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
+import { screen, waitFor } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { seedAuth, renderApp, asMock } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
-
-function seedAuth() {
-  window.localStorage.setItem(
-    'domegym.auth',
-    JSON.stringify({
-      id: 'user-1',
-      firstName: 'Test',
-      lastName: 'User',
-      email: 'test@example.com',
-      token: 'token-1',
-    }),
-  );
-}
 
 describe('wizard flow', () => {
   beforeEach(() => {
@@ -73,13 +45,35 @@ describe('wizard flow', () => {
       trainerId: 'trainer-1',
     });
 
-    // Step 7: Room creation.
+    // Step 7: Room creation (the Room must propagate to Session
+    // Reservation before the step reports sync).
     await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
     await userEvent.type(screen.getByLabelText(/Room name/i), 'Room A');
     await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
     expect(await screen.findByText(/Room A/)).toBeInTheDocument();
     // The room-sync wait completed, so the waiting message is cleared.
-    expect(screen.queryByText(/Waiting for the Room to sync/)).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/Waiting for the Room to sync/)).not.toBeInTheDocument());
     expect(services.gym.createRoom).toHaveBeenCalledWith('gym-1', { name: 'Room A' });
+  });
+
+  it('keeps a Gym selection on back-navigation', async () => {
+    const services = createFakeServices();
+    // A restored Subscription so the Gym step has Gyms to list.
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    renderApp(services);
+
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Select' }));
+
+    // Move away and back: the selection is retained (story 45), which is
+    // observable because the next step reads the selected Gym from the
+    // wizard state.
+    await userEvent.click(screen.getByRole('button', { name: /2\. My Profiles/ }));
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    await userEvent.click(screen.getByRole('button', { name: /7\. Add Trainer to Gym/ }));
+    expect(screen.getByText('Gym: Gym A')).toBeInTheDocument();
   });
 });

@@ -1,37 +1,26 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
+import { screen } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock, seedAuth } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
+import { ApiError } from '../api/http';
 
 describe('cross-service wait timeout', () => {
   beforeEach(() => {
     setWaitConfig({ intervalMs: 5, timeoutMs: 50 });
-    window.localStorage.setItem(
-      'domegym.auth',
-      JSON.stringify({ id: 'user-1', firstName: 'T', lastName: 'U', email: 't@e.com', token: 't' }),
-    );
+    seedAuth();
   });
 
   it('reports a propagation timeout when the created Room never shows up in the Session Reservation room list', async () => {
     const services = createFakeServices();
-    (services.session.listRooms as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+    // The Room never propagates to Session Reservation's room read model:
+    // every poll of the room list fails.
+    asMock(services.session.listRooms).mockImplementation(
+      async () => {
+        throw new ApiError(500, 'room list unavailable');
+      },
+    );
 
     renderApp(services);
 
@@ -49,7 +38,7 @@ describe('cross-service wait timeout', () => {
     await userEvent.type(screen.getByLabelText(/Room name/i), 'Room A');
     await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
 
-    expect((await screen.findAllByText(/Propagation timed out/)).length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Propagation timed out/)).toBeInTheDocument();
     expect(services.gym.createRoom).toHaveBeenCalledWith('gym-1', { name: 'Room A' });
   });
 });

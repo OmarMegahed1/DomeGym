@@ -2,7 +2,7 @@ import { vi } from 'vitest';
 import type { Services } from '../services';
 import type { UserApi } from '../api/userClient';
 import type { GymApi } from '../api/gymClient';
-import type { SessionApi } from '../api/gymClient';
+import type { SessionApi } from '../api/sessionClient';
 import type {
   AuthResponse,
   CreateGymRequest,

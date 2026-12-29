@@ -274,7 +274,6 @@ export function RoomStep() {
           </li>
         ))}
       </ul>
-      {wizard.waiting ? <div className="form-waiting">{wizard.waiting}</div> : null}
     </section>
   );
 }
@@ -428,6 +427,7 @@ export function SessionsBrowseStep() {
   const [endDateTime, setEndDateTime] = useState('');
   const [categoriesInput, setCategoriesInput] = useState('');
   const [results, setResults] = useState<SessionResponse[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   const search = async () => {
     if (!gymId) {
@@ -447,8 +447,16 @@ export function SessionsBrowseStep() {
     if (categories.length > 0) {
       query.categories = categories;
     }
-    const sessions = await services.session.listSessions(gymId, query);
-    setResults(sessions ?? []);
+    try {
+      const sessions = await services.session.listSessions(gymId, query);
+      setResults(sessions ?? []);
+      setError(null);
+    } catch (searchError) {
+      setResults(null);
+      setError(
+        searchError instanceof Error ? searchError.message : 'Search failed.',
+      );
+    }
   };
 
   return (
@@ -480,6 +488,7 @@ export function SessionsBrowseStep() {
       <button type="button" onClick={() => void search()}>
         Search
       </button>
+      {error ? <div className="form-error" role="alert">{error}</div> : null}
       {results ? (
         <ul>
           {results.map((session) => (

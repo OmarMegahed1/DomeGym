@@ -26,8 +26,6 @@ export interface User {
   email: string;
 }
 
-export interface StoredAuth extends AuthResponse {}
-
 export interface ProfileResponse {
   id: string;
 }

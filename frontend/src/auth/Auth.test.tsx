@@ -1,24 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { ServicesProvider } from '../services';
-import { AuthProvider } from '../auth/AuthContext';
-import { WizardProvider } from '../wizard/WizardContext';
-import { Shell } from '../components/App';
-import { createFakeServices, FakeServices } from '../test/fakes';
+import { screen, waitFor } from '@testing-library/react';
+import { createFakeServices } from '../test/fakes';
+import { renderApp, asMock } from '../test/testUtils';
 import { ApiError } from '../api/http';
-
-function renderApp(services: FakeServices) {
-  return render(
-    <ServicesProvider services={services}>
-      <AuthProvider>
-        <WizardProvider>
-          <Shell />
-        </WizardProvider>
-      </AuthProvider>
-    </ServicesProvider>,
-  );
-}
 
 describe('authentication', () => {
   beforeEach(() => {
@@ -36,6 +21,7 @@ describe('authentication', () => {
     await userEvent.type(screen.getByLabelText(/Password/i), 'password123');
     await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
 
+    // "Signed in as" appears in both the header and the sign-in step.
     expect((await screen.findAllByText(/Signed in as Test User/)).length).toBeGreaterThan(0);
     expect(services.user.register).toHaveBeenCalledWith({
       firstName: 'Test',
@@ -48,7 +34,7 @@ describe('authentication', () => {
 
   it('shows the login error inline', async () => {
     const services = createFakeServices();
-    (services.user.login as ReturnType<typeof vi.fn>).mockRejectedValue(
+    asMock(services.user.login).mockRejectedValue(
       new ApiError(401, 'Invalid credentials'),
     );
     renderApp(services);
@@ -59,5 +45,26 @@ describe('authentication', () => {
 
     expect(await screen.findByText('Invalid credentials')).toBeInTheDocument();
     expect(services.user.login).toHaveBeenCalled();
+  });
+
+  it('shows a registration failure inline near the form', async () => {
+    const services = createFakeServices();
+    asMock(services.user.register).mockRejectedValue(
+      new ApiError(409, 'Email is already in use'),
+    );
+    renderApp(services);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Register' }));
+    await userEvent.type(screen.getByLabelText(/First name/i), 'Test');
+    await userEvent.type(screen.getByLabelText(/Last name/i), 'User');
+    await userEvent.type(screen.getByLabelText(/Email/i), 'test@example.com');
+    await userEvent.type(screen.getByLabelText(/Password/i), 'password123');
+    await userEvent.click(screen.getByRole('button', { name: 'Submit' }));
+
+    // The failure is shown inline next to the form and the user stays
+    // on the registration form.
+    expect(await screen.findByText('Email is already in use')).toBeInTheDocument();
+    expect(screen.queryByText(/Signed in as Test User/)).not.toBeInTheDocument();
+    expect(window.localStorage.getItem('domegym.token')).toBeNull();
   });
 });
