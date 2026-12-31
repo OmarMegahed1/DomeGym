@@ -118,20 +118,23 @@ describe('Gym, Trainer Profile, and Room', () => {
       id: 'room-c',
       name: request.name,
     }));
-    // Session Reservation's room read model only receives the Room after the
-    // RoomAdded integration event is consumed. Keep the first wait poll
-    // pending so the Room is guaranteed not to have propagated yet.
+    // Session Reservation's room read model only receives the Room after
+    // the RoomAdded integration event is consumed. The Gym selection
+    // load (triggered by selecting the Gym) returns no Rooms; the
+    // createRoom propagation wait's first poll hangs until the
+    // Room appears.
     const listRoomsMock = asMock(services.session.listRooms);
-    const callsBeforeRoom = listRoomsMock.mock.calls.length;
     let propagate!: () => void;
     const propagated = new Promise<void>((resolve) => {
       propagate = resolve;
     });
+    let listRoomsCallCount = 0;
     listRoomsMock.mockImplementation(async () => {
-      if (listRoomsMock.mock.calls.length === callsBeforeRoom + 1) {
+      listRoomsCallCount += 1;
+      if (listRoomsCallCount === 2) {
         await propagated;
       }
-      return [{ id: 'room-c', name: 'Studio 1' }];
+      return listRoomsCallCount === 1 ? [] : [{ id: 'room-c', name: 'Studio 1' }];
     });
     renderApp(services);
 

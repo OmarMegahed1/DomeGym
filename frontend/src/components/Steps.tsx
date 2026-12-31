@@ -286,14 +286,20 @@ export function RoomStep() {
       </form>
       <h3>Rooms of the selected Gym</h3>
       <ul>
-        {wizard.rooms.map((room) => (
-          <li key={room.id}>
-            {room.name} (id: {room.id}){' '}
-            <button type="button" onClick={() => void wizard.deleteRoom(room.id)}>
-              Delete
-            </button>
-          </li>
-        ))}
+        {wizard.rooms.map((room) => {
+          const isSelected = room.id === wizard.roomId;
+          return (
+            <li key={room.id} className={isSelected ? 'room-item selected' : undefined}>
+              {room.name} (id: {room.id}){isSelected ? ' (selected)' : ''}{' '}
+              <button type="button" onClick={() => wizard.selectRoom(room.id)}>
+                Select
+              </button>
+              <button type="button" onClick={() => void wizard.deleteRoom(room.id)}>
+                Delete
+              </button>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -93,6 +93,7 @@ interface WizardContextValue extends WizardState {
   createSubscription: () => Promise<void>;
   createGym: (name: string) => Promise<void>;
   selectGym: (id: string) => void;
+  selectRoom: (id: string) => void;
   addTrainerToGym: () => Promise<void>;
   createRoom: (name: string) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
@@ -437,7 +438,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         // post-propagation refresh createRoom performs on success.
         const propagated = await ensureRoomPropagated(state.roomId);
         if (propagated) {
-          await refreshRooms();
+          await loadRoomsForGym(state.gymId);
         }
       },
       [STEP.session]: async () => {
@@ -668,16 +669,59 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({
         ...s,
         gyms: [...s.gyms.filter((g) => g.id !== gym.id), gym],
-        gymId: gym.id,
       }));
+      // Selecting the new Gym also loads its Rooms (Story 28).
+      selectGym(gym.id);
       await refreshGymData();
     } catch (error) {
       applyError(error);
     }
   };
 
+  // Loads the Rooms of the given Gym into the wizard state. The
+  // fetched list is applied only while that Gym is still the
+  // selected one, and the Room selection is reconciled with it:
+  // a Room that is no longer listed is no longer selected.
+  const loadRoomsForGym = async (gymId: string | null): Promise<void> => {
+    if (!gymId) {
+      return;
+    }
+    try {
+      const rooms = await services.session.listRooms(gymId);
+      update((s) => {
+        if (s.gymId !== gymId) {
+          return s;
+        }
+        // Reconcile the selection with the fetched list: a Room
+        // that is no longer listed is no longer selected.
+        const listedIds = new Set((rooms ?? []).map((room) => room.id));
+        const roomId = s.roomId !== null && listedIds.has(s.roomId) ? s.roomId : null;
+        return { ...s, rooms: rooms ?? [], roomId };
+      });
+    } catch {
+      // best-effort refresh
+    }
+  };
+
   const selectGym = (id: string): void => {
-    update((s) => ({ ...s, gymId: id }));
+    update((s) => ({
+      ...s,
+      gymId: id,
+      // A Room of a previously selected Gym is not valid for the
+      // new Gym, so the Room selection and the Room list are
+      // cleared when the Gym changes (they are kept when the
+      // same Gym is re-selected).
+      roomId: s.gymId === id ? s.roomId : null,
+      rooms: s.gymId === id ? s.rooms : [],
+    }));
+    // Load the selected Gym's Rooms so the Room step can list them
+    // (a Gym that already has Rooms shows them) and so they can be
+    // selected.
+    void loadRoomsForGym(id);
+  };
+
+  const selectRoom = (id: string): void => {
+    update((s) => ({ ...s, roomId: id }));
   };
 
   const addTrainerToGym = async (): Promise<void> => {
@@ -699,18 +743,6 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       await refreshGymData();
     } catch (error) {
       applyError(error);
-    }
-  };
-
-  const refreshRooms = async (): Promise<void> => {
-    if (!state.gymId) {
-      return;
-    }
-    try {
-      const rooms = await services.session.listRooms(state.gymId);
-      update((s) => ({ ...s, rooms: rooms ?? [] }));
-    } catch {
-      // best-effort refresh
     }
   };
 
@@ -750,7 +782,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       if (!room) {
         throw new ApiError(500, 'Room creation failed');
       }
-      update((s) => ({ ...s, rooms: [...s.rooms, room] }));
+      // The Room list is keyed by id: a Room whose id is already
+      // listed (e.g. it is already in the read model) replaces
+      // that entry instead of duplicating it.
+      update((s) => ({
+        ...s,
+        rooms: [...s.rooms.filter((existing) => existing.id !== room.id), room],
+      }));
       update((s) => ({ ...s, roomId: room.id }));
       trackIdForThisRun(room.id);
       // Wait until the Room appears in the Session Reservation room
@@ -758,7 +796,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       // the room read (not a timeout) is surfaced by the catch.
       const propagated = await ensureRoomPropagated(room.id);
       if (propagated) {
-        await refreshRooms();
+        await loadRoomsForGym(state.gymId);
       }
     } catch (error) {
       applyError(error);
@@ -777,7 +815,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         rooms: s.rooms.filter((room) => room.id !== roomId),
         roomId: s.roomId === roomId ? null : s.roomId,
       }));
-      await refreshRooms();
+      await loadRoomsForGym(state.gymId);
     } catch (error) {
       applyError(error);
     }
@@ -1023,6 +1061,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     createSubscription,
     createGym,
     selectGym,
+    selectRoom,
     addTrainerToGym,
     createRoom,
     deleteRoom,

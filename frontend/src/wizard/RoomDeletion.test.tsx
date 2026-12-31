@@ -21,16 +21,19 @@ describe('Room deletion', () => {
   it('deletes a Room and removes it from the Room list and the Reserving room list', async () => {
     const services = createFakeServices();
     asMock(services.gym.listSubscriptions).mockResolvedValue(PRO_SUB);
-    asMock(services.gym.createRoom).mockImplementation(async (_gymId: string, request: CreateRoomRequest) => ({
-      id: 'room-1',
-      name: request.name,
-    }));
-    // The Reserving room read model starts with the Room.
-    let rooms: RoomResponse[] = [{ id: 'room-1', name: 'Studio 1' }];
+    // The Reserving room read model starts empty; the created Room
+    // appears once createRoom has been called (propagation).
+    let rooms: RoomResponse[] = [];
     const seenRoomLists: RoomResponse[][] = [];
     asMock(services.session.listRooms).mockImplementation(async () => {
-      seenRoomLists.push(rooms);
-      return rooms;
+      seenRoomLists.push([...rooms]);
+      // Return a copy: the read model is a snapshot of the current state.
+      return [...rooms];
+    });
+    asMock(services.gym.createRoom).mockImplementation(async (_gymId: string, request: CreateRoomRequest) => {
+      const room: RoomResponse = { id: 'room-1', name: request.name };
+      rooms.push(room);
+      return room;
     });
     // Deleting the Room removes it from the Reserving room read model.
     asMock(services.gym.deleteRoom).mockImplementation(async () => {
