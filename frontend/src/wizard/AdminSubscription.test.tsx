@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { screen, waitFor } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { createFakeServices } from '../test/fakes';
 import { renderApp, asMock, seedAuth } from '../test/testUtils';
 import { ApiError } from '../api/http';
@@ -204,30 +204,23 @@ describe('Admin Profile and Subscription', () => {
     expect(await screen.findByText(/Subscription created: id=sub-1, type=Pro/)).toBeInTheDocument();
   });
 
-  it('clears a stale Admin propagation timeout banner when profile creation starts a new wait', async () => {
+  it('does not start a propagation wait when Trainer/Participant Profiles are created', async () => {
     const services = createFakeServices();
     asMock(services.gym.createSubscription).mockRejectedValue(
       new ApiError(404, 'Admin not found'),
     );
-    // Only the Admin Profile exists; creating the Trainer Profile
-    // triggers the Trainer sync wait (gated below) which never completes.
+    // Only the Admin Profile exists: creating Trainer/Participant
+    // Profiles must not start any propagation wait (the waits run
+    // only at dependent actions, and only for ids created in this
+    // wizard run).
     asMock(services.user.listProfiles).mockResolvedValue({ adminId: 'admin-1' });
     asMock(services.user.createTrainerProfile).mockResolvedValue({ id: 'trainer-created' });
-    let releaseTrainer!: () => void;
-    const trainerGate = new Promise<void>((resolve) => {
-      releaseTrainer = resolve;
-    });
-    let trainerCalls = 0;
-    asMock(services.session.listTrainerIds).mockImplementation(async () => {
-      if (++trainerCalls === 1) {
-        await trainerGate;
-      }
-      return ['trainer-created'];
-    });
+    asMock(services.user.createParticipantProfile).mockResolvedValue({ id: 'participant-created' });
 
     renderApp(services);
 
     await userEvent.click(screen.getByRole('button', { name: /3\. Subscription/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Pro' }));
     await userEvent.click(screen.getByRole('button', { name: 'Create Subscription' }));
     expect(
       await screen.findByText(/Propagation timed out while waiting for the Admin Profile/),
@@ -235,18 +228,20 @@ describe('Admin Profile and Subscription', () => {
 
     await userEvent.click(screen.getByRole('button', { name: /5\. Trainer Profile/ }));
     await userEvent.click(screen.getByRole('button', { name: 'Create Trainer Profile' }));
+    expect(services.user.createTrainerProfile).toHaveBeenCalled();
 
-    expect(await screen.findByText('Waiting for the Trainer Profile to sync')).toBeInTheDocument();
-    // The stale Admin timeout banner is replaced by the wait in flight.
+    await userEvent.click(screen.getByRole('button', { name: /6\. Participant Profile/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Create Participant Profile' }));
+    expect(services.user.createParticipantProfile).toHaveBeenCalled();
+
+    // No propagation wait was started by the profile creations, so
+    // no Trainer/Participant sync wait message appears.
     expect(
-      screen.queryByText(/while waiting for the Admin Profile to appear/),
+      screen.queryByText(/Waiting for the (Trainer|Participant) Profile to propagate/),
     ).not.toBeInTheDocument();
-    // Leave the gated poll outstanding so the test does not hang.
-    releaseTrainer();
-    await waitFor(() =>
-      expect(
-        screen.queryByText(/Waiting for the Trainer Profile to sync/),
-      ).not.toBeInTheDocument(),
-    );
+    // The participant sessions read endpoint is only probed when a
+    // reservation is being created: it must not be called merely
+    // because a Participant Profile was created.
+    expect(services.session.listParticipantSessions).not.toHaveBeenCalled();
   });
 });

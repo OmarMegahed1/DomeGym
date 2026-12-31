@@ -4,6 +4,7 @@ import { ApiError, readStoredAuth } from '../api/http';
 import { useServices } from '../services';
 import { SUBSCRIPTION_TYPES, isValidSessionCategory } from '../api/types';
 import type {
+  CreateSessionRequest,
   GymResponse,
   ProfileIds,
   RoomResponse,
@@ -30,9 +31,12 @@ export const STEP_TITLES = [
 export const STEP: Record<string, number> = {
   subscription: STEP_TITLES.indexOf('Subscription'),
   gym: STEP_TITLES.indexOf('Gym'),
-  trainerProfile: STEP_TITLES.indexOf('Trainer Profile'),
-  participantProfile: STEP_TITLES.indexOf('Participant Profile'),
+  // The Trainer Profile propagation wait is triggered when a Session
+  // is scheduled on the Session step, so it is recorded under that
+  // step (parallel to room -> Room step, reservation -> Reservation).
+  session: STEP_TITLES.indexOf('Session'),
   room: STEP_TITLES.indexOf('Room'),
+  reservation: STEP_TITLES.indexOf('Reservation'),
 };
 
 export type ProfileKind = 'admin' | 'trainer' | 'participant';
@@ -95,9 +99,6 @@ interface WizardContextValue extends WizardState {
   createSession: (values: CreateSessionValues) => Promise<void>;
   reserveSpot: (sessionId: string) => Promise<void>;
   cancelReservation: (sessionId: string) => Promise<void>;
-  ensureRoomSynced: (roomId: string | null) => Promise<boolean>;
-  ensureTrainerSynced: (trainerId: string | null) => Promise<boolean>;
-  ensureParticipantSynced: (participantId: string | null) => Promise<boolean>;
   retryWait: () => Promise<void>;
 }
 
@@ -164,6 +165,20 @@ function validateSessionInput(values: CreateSessionValues): string | null {
   return null;
 }
 
+// createSession's propagation-pending signal: the Session Reservation
+// service looks the Trainer up and returns 404 "Trainer not found"
+// until the TrainerProfileCreated event is applied. The exact message
+// match is deliberate — other 404s (e.g. "Room not found") are real
+// failures and must not be retried, because retrying an ambiguous
+// create could duplicate the Session.
+function isTrainerNotPropagated(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    error.status === 404 &&
+    error.message === 'Trainer not found'
+  );
+}
+
 export function useWizard(): WizardContextValue {
   const context = useContext(WizardContext);
   if (context === null) {
@@ -176,9 +191,25 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const services = useServices();
   const [state, setState] = useState<WizardState>(initialState);
   const profilesLoadId = useRef(0);
-  // Profile ids whose cross-service sync already completed, so that the
-  // same id is never waited for twice.
-  const syncedIds = useRef(new Set<string>());
+  // Profile ids whose cross-service propagation wait already
+  // completed, so that the same id is never waited for twice.
+  const propagatedIds = useRef(new Set<string>());
+  // The request of a Session creation that is pending on the Trainer
+  // Profile propagation, so the wait's Retry can re-attempt it.
+  const pendingSessionRequest = useRef<{ roomId: string; request: CreateSessionRequest } | null>(
+    null,
+  );
+  // The request of a Reservation that is pending on the Participant
+  // Profile propagation, so the wait's Retry can finish it. Only the
+  // Session id is needed: reserveSpot re-reads the Participant id.
+  const pendingReservation = useRef<{ sessionId: string } | null>(null);
+  // Synchronous re-entry guards for the two actions that create
+  // server resources. The Submit buttons only disable once a wait
+  // sets `waiting`; the first POST can fire before that re-render, so
+  // a double-click must not issue two createSession/createReservation
+  // calls (the services do not dedupe them).
+  const sessionSubmitting = useRef(false);
+  const reservationSubmitting = useRef(false);
 
   const update = (fn: (s: WizardState) => WizardState): void => {
     setState((current) => fn(current));
@@ -224,10 +255,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     } catch (error) {
       if (error instanceof PropagationTimeoutError) {
         update((s) => ({ ...s, waiting: null, waitFailed: true, waitFailureStep: step }));
-      } else {
-        update((s) => ({ ...s, waiting: null }));
+        return false;
       }
-      return false;
+      // A real error from the predicate (network failure, unexpected
+      // API error) is a failure, not "not yet": surface it.
+      update((s) => ({ ...s, waiting: null }));
+      throw error;
     }
   };
 
@@ -274,12 +307,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
           participantId: ids.participantId ?? null,
           trainerId: ids.trainerId ?? null,
         }));
-        // No cross-service sync waits are started here on purpose: a
-        // returning User's profiles are already known to be (or not to
-        // be) synced, and pre-waiting on restored ids surfaces spurious
-        // "Propagation timed out" banners on load. Sync waits run only
-        // when the dependent action is taken (creating the profile,
-        // adding the Trainer, scheduling, or reserving).
+        // No cross-service propagation waits are started here on
+        // purpose: a returning User's profiles are already known to be
+        // (or not to be) propagated, and pre-waiting on restored ids
+        // would surface spurious "Propagation timed out" banners on
+        // load. Propagation waits run only when the dependent action
+        // is taken (creating the profile, adding the Trainer,
+        // scheduling, or reserving).
         // Load the Participant's reserved Sessions (best-effort).
         await refreshParticipantSessions(ids.participantId ?? null);
       }
@@ -307,54 +341,137 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  // Shared shape for "a Profile id must appear in a Session Reservation id
-  // projection before the dependent step can proceed".
-  const ensureIdSynced = async (
+  // Ids created in this wizard run (Trainer/Participant Profile ids
+  // returned by createProfile, Room ids returned by createRoom).
+  // Only these ids are waited for: ids restored from loadProfiles are
+  // already known to be (or not to be) propagated.
+  const createdIds = useRef(new Set<string>());
+
+  const isCreatedThisRun = (id: string | null): boolean => !!id && createdIds.current.has(id);
+
+  // Track an id created in this wizard run: only ids created in this
+  // run are waited for (never pre-existing ids).
+  const trackIdForThisRun = (id: string): void => {
+    createdIds.current.add(id);
+  };
+
+  // A propagation probe treats only the expected 404 ("not found yet")
+  // as "not yet". Any other service error (5xx, a different 404) and
+  // any non-API failure is a real failure of the probe: it must
+  // surface, not burn the configured timeout before being mislabelled
+  // as a propagation timeout.
+  const isPropagationNotYet = (error: unknown): boolean =>
+    error instanceof ApiError && error.status === 404;
+
+  // Runs one read probe and normalizes its outcome for a wait: a
+  // resolved probe means "propagated" (the check itself decides what
+  // resolved data counts as present), the expected 404 means "not
+  // yet" (false), and every other error propagates.
+  const probeReadiness = async (check: () => Promise<boolean>): Promise<boolean> => {
+    try {
+      return await check();
+    } catch (error) {
+      if (isPropagationNotYet(error)) {
+        return false;
+      }
+      throw error;
+    }
+  };
+
+  // Shared shape for "a created id must be visible to the downstream
+  // service before the dependent action can proceed": waits only for
+  // ids created in this wizard run (never for pre-existing ids) and
+  // remembers completed waits so an id is probed at most once.
+  const ensureCreatedIdPropagated = async (
     step: number,
-    label: string,
+    description: string,
     id: string | null,
-    listIds: () => Promise<string[] | null | undefined>,
+    check: () => Promise<boolean>,
   ): Promise<boolean> => {
-    if (!id || syncedIds.current.has(id)) {
+    if (!id || !isCreatedThisRun(id) || propagatedIds.current.has(id)) {
       return true;
     }
-    const synced = await runWait(step, `Waiting for the ${label} to sync`, async () => {
-      const ids = await listIds();
-      return (ids ?? []).includes(id);
-    });
-    if (synced) {
-      syncedIds.current.add(id);
+    const propagated = await runWait(step, description, check);
+    if (propagated) {
+      propagatedIds.current.add(id);
     }
-    return synced;
+    return propagated;
   };
 
-  const ensureTrainerSynced = async (trainerId: string | null): Promise<boolean> => {
-    return ensureIdSynced(STEP.trainerProfile, 'Trainer Profile', trainerId, () =>
-      services.session.listTrainerIds(),
-    );
-  };
+  // The Participant probe: GET /participants/{participantId}/sessions
+  // returns 404 "Participant not found" until the
+  // ParticipantProfileCreated integration event is applied; a 200
+  // (possibly empty) response means the Participant has propagated.
+  const participantPropagated = (participantId: string): Promise<boolean> =>
+    probeReadiness(async () => {
+      await services.session.listParticipantSessions(participantId);
+      return true;
+    });
 
-  const ensureParticipantSynced = async (participantId: string | null): Promise<boolean> => {
-    return ensureIdSynced(STEP.participantProfile, 'Participant Profile', participantId, () =>
-      services.session.listParticipantIds(),
+  // Only ids created in this wizard run are waited for. The wait is
+  // triggered from the Reservation step (the participant id is
+  // needed to reserve a spot).
+  const ensureParticipantPropagated = async (participantId: string | null): Promise<boolean> => {
+    return ensureCreatedIdPropagated(
+      STEP.reservation,
+      'Waiting for the Participant Profile to propagate into Session Reservation',
+      participantId,
+      async () => participantPropagated(participantId as string),
     );
   };
 
   const retryWait = async (): Promise<void> => {
-    update((s) => ({ ...s, waitFailed: false }));
+    // The retried wait starts fresh: clear the stale failure message
+    // until the task proves it failed again. Successful retries would
+    // otherwise leave the old error displayed next to the action that
+    // just succeeded.
+    update((s) => ({ ...s, waitFailed: false, error: null }));
     const retryTasks: Record<number, () => Promise<unknown>> = {
       [STEP.subscription]: async () => {
         // Re-attempt Subscription creation (the Admin Profile may have
         // propagated since the previous attempt).
         await createSubscription();
       },
-      [STEP.trainerProfile]: () => ensureTrainerSynced(state.trainerId),
-      [STEP.participantProfile]: () => ensureParticipantSynced(state.participantId),
-      [STEP.room]: () => ensureRoomSynced(state.roomId),
+      [STEP.room]: async () => {
+        // Re-run the Room propagation wait, then complete the same
+        // post-propagation refresh createRoom performs on success.
+        const propagated = await ensureRoomPropagated(state.roomId);
+        if (propagated) {
+          await refreshRooms();
+        }
+      },
+      [STEP.session]: async () => {
+        // Re-attempt the pending Session creation (the successful
+        // attempt creates the Session).
+        const pending = pendingSessionRequest.current;
+        if (pending) {
+          await scheduleSession(pending.roomId, pending.request);
+        }
+      },
+      [STEP.reservation]: async () => {
+        // Re-run the interrupted reservation: reserveSpot re-probes
+        // the Participant (cached once propagated) and then creates the
+        // Reservation, so the Retry finishes the whole action.
+        const pending = pendingReservation.current;
+        if (pending) {
+          await reserveSpot(pending.sessionId);
+        }
+      },
     };
-    const retryTask = retryTasks[state.step];
+    // Retry keys off the step the failure was recorded on
+    // (waitFailureStep), not the step the user is currently on.
+    const step = state.waitFailureStep;
+    if (step === null) {
+      return;
+    }
+    const retryTask = retryTasks[step];
     if (retryTask) {
-      await retryTask();
+      try {
+        await retryTask();
+      } catch (error) {
+        // A real error from the retried wait (not a timeout): show it.
+        applyError(error);
+      }
     }
   };
 
@@ -396,16 +513,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         patch.participantId = response.id;
       }
       update((s) => ({ ...s, ...patch }));
+      if (kind === 'trainer' || kind === 'participant') {
+        trackIdForThisRun(response.id);
+      }
       // Re-read the profile ids: the profile list endpoint is the source of
       // truth for later steps, and this also supersedes any stale in-flight
       // listing from before the profile was created.
       await loadProfiles();
-      if (kind === 'trainer') {
-        await ensureTrainerSynced(response.id);
-      }
-      if (kind === 'participant') {
-        await ensureParticipantSynced(response.id);
-      }
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
         const detail = errorDetail(error, `${PROFILE_LABELS[kind]} already exists for this User`);
@@ -452,7 +566,11 @@ export function WizardProvider({ children }: { children: ReactNode }) {
 
     // POST /subscriptions returns 404 "Admin not found" until the
     // AdminProfileCreated integration event creates the Admin record in
-    // Gym Management; that 404 is the signal that propagation is pending.
+    // Gym Management; that 404 is the signal that propagation is
+    // pending. The same call is retried inside the wait; the
+    // successful attempt creates the Subscription (no spurious
+    // resource). The wait's Retry re-runs this function, which the
+    // "already have a Subscription" check makes idempotent.
     const attempt = async (): Promise<SubscriptionResponse | undefined> => {
       try {
         return await services.gym.createSubscription({ subscriptionType, adminId });
@@ -491,14 +609,22 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
     if (!result) {
       update((s) => ({ ...s, adminPropagation: 'waiting' }));
-      const ok = await runWait(
-        STEP.subscription,
-        'Waiting for the Admin Profile to propagate to Gym Management',
-        async () => {
-          result = await attempt();
-          return result !== undefined;
-        },
-      );
+      let ok: boolean;
+      try {
+        ok = await runWait(
+          STEP.subscription,
+          'Waiting for the Admin Profile to propagate to Gym Management',
+          async () => {
+            result = await attempt();
+            return result !== undefined;
+          },
+        );
+      } catch (error) {
+        // A real error (not the "Admin not found" pending signal)
+        // fails the wait immediately and is shown inline.
+        applyError(error);
+        return;
+      }
       if (!ok || !result) {
         update((s) => ({
           ...s,
@@ -588,18 +714,26 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
-  const ensureRoomSynced = async (roomId: string | null): Promise<boolean> => {
-    if (!roomId) {
-      return true;
-    }
-    return runWait(STEP.room, 'Waiting for the Room to sync', async () => {
-      const gymId = state.gymId;
-      if (!gymId) {
-        return false;
-      }
-      const rooms = await services.session.listRooms(gymId);
-      return (rooms ?? []).some((room) => room.id === roomId);
-    });
+  // The Room probe: GET /gyms/{gymId}/rooms lists the Rooms Session
+  // Reservation knows for the Gym. A Room (or the Gym) that has not
+  // propagated yet is simply absent from the list: "not yet". Any
+  // other read error (a 5xx) is a failure of the read itself and is
+  // surfaced instead of burning the timeout.
+  const ensureRoomPropagated = async (roomId: string | null): Promise<boolean> => {
+    return ensureCreatedIdPropagated(
+      STEP.room,
+      'Waiting for the Room to propagate to Session Reservation',
+      roomId,
+      () =>
+        probeReadiness(async () => {
+          const gymId = state.gymId;
+          if (!gymId) {
+            return false;
+          }
+          const rooms = await services.session.listRooms(gymId);
+          return (rooms ?? []).some((room) => room.id === roomId);
+        }),
+    );
   };
 
   const createRoom = async (name: string): Promise<void> => {
@@ -618,10 +752,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       }
       update((s) => ({ ...s, rooms: [...s.rooms, room] }));
       update((s) => ({ ...s, roomId: room.id }));
-      // Wait until the Room appears in the Session Reservation room list.
-      // runWait sets waitFailed on timeout.
-      const synced = await ensureRoomSynced(room.id);
-      if (synced) {
+      trackIdForThisRun(room.id);
+      // Wait until the Room appears in the Session Reservation room
+      // list. runWait sets waitFailed on timeout; a real error from
+      // the room read (not a timeout) is surfaced by the catch.
+      const propagated = await ensureRoomPropagated(room.id);
+      if (propagated) {
         await refreshRooms();
       }
     } catch (error) {
@@ -692,15 +828,16 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       setError(validationError);
       return;
     }
-    // The Room must have propagated into Session Reservation and the
-    // Trainer Profile must have propagated before the Session can be
-    // scheduled (the service looks both records up).
-    if (!(await ensureRoomSynced(state.roomId))) {
-      setError('The selected Room has not appeared in Session Reservation yet.');
-      return;
-    }
-    if (!(await ensureTrainerSynced(state.trainerId))) {
-      setError('Your Trainer Profile has not appeared in Session Reservation yet.');
+    // The Room must have propagated into Session Reservation before
+    // the Session can be scheduled (the service looks the Room up).
+    try {
+      if (!(await ensureRoomPropagated(state.roomId))) {
+        setError('The selected Room has not appeared in Session Reservation yet.');
+        return;
+      }
+    } catch (error) {
+      // A real error from the room read (not a timeout): surface it.
+      applyError(error);
       return;
     }
     const request = {
@@ -712,14 +849,84 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       trainerId: state.trainerId,
       categories: values.categories,
     };
+    await scheduleSession(state.roomId, request);
+  };
+
+  // Schedules a Session with the given createSession request.
+  // While the Trainer Profile has not propagated into Session
+  // Reservation, the createSession action fails with 404
+  // "Trainer not found"; that 404 is treated as "pending" and the
+  // same createSession is retried until the Trainer propagates.
+  // The successful attempt creates the Session (no spurious
+  // resource).
+  const scheduleSession = async (roomId: string, request: CreateSessionRequest): Promise<void> => {
+    // Block a double-clicked Submit from issuing a second createSession.
+    if (sessionSubmitting.current) {
+      return;
+    }
+    sessionSubmitting.current = true;
     try {
-      const session = await services.session.createSession(state.roomId, request);
-      if (!session) {
-        throw new ApiError(500, 'Session creation failed');
+      let session: SessionResponse | undefined;
+      // Returns true once the Session exists; false while the Trainer
+      // has not propagated yet; throws on any other failure.
+      const attemptOnce = async (): Promise<boolean> => {
+        try {
+          const created = await services.session.createSession(roomId, request);
+          if (!created) {
+            throw new ApiError(500, 'Session creation failed');
+          }
+          session = created;
+          return true;
+        } catch (error) {
+          if (isTrainerNotPropagated(error)) {
+            return false;
+          }
+          throw error;
+        }
+      };
+      try {
+        if (!(await attemptOnce())) {
+          // Remember the request so the wait's Retry can re-attempt it.
+          pendingSessionRequest.current = { roomId, request };
+          const propagated = await runWait(
+            STEP.session,
+            'Waiting for the Trainer Profile to propagate into Session Reservation',
+            attemptOnce,
+          );
+          if (!propagated) {
+            // Bounded wait timed out: the Trainer is still propagating.
+            // waitFailed (and therefore the Retry) is kept, and the
+            // pending request is remembered so the Retry re-attempts
+            // the Session creation.
+            setError('The Trainer Profile has not propagated to Session Reservation yet.');
+            return;
+          }
+        }
+        if (!session) {
+          return;
+        }
+        const created = session;
+        // The action succeeded (whether on the first attempt or after
+        // the wait): drop any stale timeout banner/pending request so
+        // the old Retry cannot re-POST and duplicate the Session, and
+        // clear the stale inline error.
+        pendingSessionRequest.current = null;
+        update((s) => ({
+          ...s,
+          error: null,
+          waitFailed: false,
+          waitFailureStep: null,
+          sessionId: created.id,
+          sessions: [created, ...s.sessions],
+        }));
+      } catch (error) {
+        // A real (non-timeout) failure: no Retry banner is shown, so
+        // drop the remembered request and surface the error.
+        pendingSessionRequest.current = null;
+        applyError(error);
       }
-      update((s) => ({ ...s, sessionId: session.id, sessions: [session, ...s.sessions] }));
-    } catch (error) {
-      applyError(error);
+    } finally {
+      sessionSubmitting.current = false;
     }
   };
 
@@ -729,15 +936,56 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
       return;
     }
+    // Block a double-clicked Submit from issuing a second reservation.
+    if (reservationSubmitting.current) {
+      return;
+    }
+    reservationSubmitting.current = true;
     try {
-      // The endpoint returns no body (204); the Session participant
-      // count is refreshed from the refetched data. A participant that
-      // has not propagated yet is reported by the service's 404.
-      await services.session.createReservation(sessionId, { participantId });
-      update((s) => ({ ...s, notice: 'Your spot in the Session is reserved.' }));
-      await refreshAfterReservationChange(state.roomId, sessionId);
-    } catch (error) {
-      applyError(error);
+      // Remember the in-flight reservation so the wait's Retry can
+      // finish it (the Reservation is never attempted while the wait
+      // runs, so re-running is safe).
+      pendingReservation.current = { sessionId };
+      // Wait for the Participant (created in this wizard run) to
+      // appear in Session Reservation via the read endpoint
+      // (GET /participants/{id}/sessions) before the reservation
+      // can be made.
+      try {
+        const propagated = await ensureParticipantPropagated(participantId);
+        if (!propagated) {
+          // Timed out: keep pendingReservation for the Retry.
+          setError('The Participant Profile has not propagated to Session Reservation yet.');
+          return;
+        }
+      } catch (error) {
+        // A real error from the participant probe (not a timeout):
+        // surface it instead of leaving the wait silent. No Retry is
+        // offered for a non-timeout failure, so drop the pending request.
+        pendingReservation.current = null;
+        applyError(error);
+        return;
+      }
+      try {
+        // The endpoint returns no body (204); the Session participant
+        // count is refreshed from the refetched data.
+        await services.session.createReservation(sessionId, { participantId });
+        pendingReservation.current = null;
+        update((s) => ({
+          ...s,
+          error: null,
+          waitFailed: false,
+          waitFailureStep: null,
+          notice: 'Your spot in the Session is reserved.',
+        }));
+        await refreshAfterReservationChange(state.roomId, sessionId);
+      } catch (error) {
+        // The reservation POST itself failed (e.g. a duplicate): no
+        // propagation Retry is pending, so drop the remembered request.
+        pendingReservation.current = null;
+        applyError(error);
+      }
+    } finally {
+      reservationSubmitting.current = false;
     }
   };
 
@@ -781,9 +1029,6 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     createSession,
     reserveSpot,
     cancelReservation,
-    ensureRoomSynced,
-    ensureTrainerSynced,
-    ensureParticipantSynced,
     retryWait,
   };
 

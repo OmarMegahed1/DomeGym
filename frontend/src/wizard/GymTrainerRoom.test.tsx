@@ -146,13 +146,13 @@ describe('Gym, Trainer Profile, and Room', () => {
 
     // While the Room is still unpropagated, the wait status is visible
     // (rendered once, by the shell).
-    expect(await screen.findByText('Waiting for the Room to sync')).toBeInTheDocument();
+    expect(await screen.findByText('Waiting for the Room to propagate to Session Reservation')).toBeInTheDocument();
 
     propagate();
     // The wait completes once the Room appears in the room list; the wait
     // status is cleared and the Room shows up in the list of the selected Gym.
     expect(await screen.findByText(/Studio 1 \(id: room-c\)/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByText('Waiting for the Room to sync')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('Waiting for the Room to propagate to Session Reservation')).not.toBeInTheDocument());
     expect(screen.queryAllByRole('alert')).toHaveLength(0);
   });
 

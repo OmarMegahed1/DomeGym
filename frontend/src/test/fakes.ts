@@ -91,8 +91,6 @@ export function createFakeServices(): FakeServices {
     createParticipantReservation: vi.fn(async () => undefined),
     cancelReservation: vi.fn(async () => undefined),
     listParticipantSessions: vi.fn(async () => [] as SessionResponse[]),
-    listTrainerIds: vi.fn(async () => ['trainer-1']),
-    listParticipantIds: vi.fn(async () => ['participant-1']),
   };
 
   return { user: userApi, gym: gymApi, session: sessionApi } as unknown as FakeServices;

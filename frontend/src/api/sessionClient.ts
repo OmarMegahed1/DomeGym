@@ -18,8 +18,6 @@ export interface SessionApi {
   createParticipantReservation(participantId: string, sessionId: string): Promise<void | undefined>;
   cancelReservation(participantId: string, sessionId: string): Promise<void | undefined>;
   listParticipantSessions(participantId: string, query?: SessionQuery): Promise<SessionResponse[] | undefined>;
-  listTrainerIds(): Promise<string[] | undefined>;
-  listParticipantIds(): Promise<string[] | undefined>;
 }
 
 function buildQueryPath(path: string, query?: SessionQuery, includeCategories = true): string {
@@ -93,21 +91,5 @@ export const sessionClient: SessionApi = {
       method: 'GET',
       baseUrl: SESSION_BASE,
       path: buildQueryPath(`/participants/${participantId}/sessions`, query, false),
-    }),
-  // The Session Reservation service does not expose these projections yet.
-  // They are part of the frontend seam so the wizard can wait for the
-  // profile-propagation integration events (AdminProfileCreated,
-  // TrainerProfileCreated, ParticipantProfileCreated).
-  listTrainerIds: () =>
-    httpRequest<string[]>({
-      method: 'GET',
-      baseUrl: SESSION_BASE,
-      path: '/trainers',
-    }),
-  listParticipantIds: () =>
-    httpRequest<string[]>({
-      method: 'GET',
-      baseUrl: SESSION_BASE,
-      path: '/participants',
     }),
 };

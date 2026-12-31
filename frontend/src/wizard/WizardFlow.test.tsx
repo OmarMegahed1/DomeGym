@@ -46,13 +46,13 @@ describe('wizard flow', () => {
     });
 
     // Step 7: Room creation (the Room must propagate to Session
-    // Reservation before the step reports sync).
+    // Reservation before the step reports it as ready).
     await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
     await userEvent.type(screen.getByLabelText(/Room name/i), 'Room A');
     await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
     expect(await screen.findByText(/Room A/)).toBeInTheDocument();
-    // The room-sync wait completed, so the waiting message is cleared.
-    await waitFor(() => expect(screen.queryByText(/Waiting for the Room to sync/)).not.toBeInTheDocument());
+    // The Room propagation wait completed, so the waiting message is cleared.
+    await waitFor(() => expect(screen.queryByText(/Waiting for the Room to propagate/)).not.toBeInTheDocument());
     expect(services.gym.createRoom).toHaveBeenCalledWith('gym-1', { name: 'Room A' });
   });
 

@@ -117,13 +117,25 @@ export function MyProfilesStep() {
         <li>Trainer Profile: {wizard.profiles.trainerId ?? 'none'}</li>
         <li>Participant Profile: {wizard.profiles.participantId ?? 'none'}</li>
       </ul>
-      <button type="button" onClick={() => void wizard.createProfile('admin')}>
+      <button
+        type="button"
+        disabled={!!wizard.waiting}
+        onClick={() => void wizard.createProfile('admin')}
+      >
         Create Admin Profile
       </button>
-      <button type="button" onClick={() => void wizard.createProfile('trainer')}>
+      <button
+        type="button"
+        disabled={!!wizard.waiting}
+        onClick={() => void wizard.createProfile('trainer')}
+      >
         Create Trainer Profile
       </button>
-      <button type="button" onClick={() => void wizard.createProfile('participant')}>
+      <button
+        type="button"
+        disabled={!!wizard.waiting}
+        onClick={() => void wizard.createProfile('participant')}
+      >
         Create Participant Profile
       </button>
     </section>
@@ -153,7 +165,7 @@ export function SubscriptionStep() {
       <p>Capacities: Free ({SUBSCRIPTION_CAPACITY_INFO.Free}), Starter ({SUBSCRIPTION_CAPACITY_INFO.Starter}), Pro ({SUBSCRIPTION_CAPACITY_INFO.Pro})</p>
       <button
         type="button"
-        disabled={wizard.adminPending}
+        disabled={wizard.adminPending || !!wizard.waiting}
         onClick={() => void wizard.createSubscription()}
       >
         Create Subscription
@@ -184,7 +196,7 @@ export function GymStep() {
           Gym name
           <input value={gymName} onChange={(e) => wizard.setForm('gymName', e.target.value)} />
         </label>
-        <button type="submit">Create Gym</button>
+        <button type="submit" disabled={!!wizard.waiting}>Create Gym</button>
       </form>
       <h3>Gyms under your subscription</h3>
       <ul>
@@ -207,7 +219,11 @@ export function TrainerProfileStep() {
     <section>
       <h2>Trainer Profile</h2>
       <p>Trainer Profile id: {wizard.profiles.trainerId ?? 'none'}</p>
-      <button type="button" onClick={() => void wizard.createProfile('trainer')}>
+      <button
+        type="button"
+        disabled={!!wizard.waiting}
+        onClick={() => void wizard.createProfile('trainer')}
+      >
         Create Trainer Profile
       </button>
     </section>
@@ -220,7 +236,11 @@ export function ParticipantProfileStep() {
     <section>
       <h2>Participant Profile</h2>
       <p>Participant Profile id: {wizard.profiles.participantId ?? 'none'}</p>
-      <button type="button" onClick={() => void wizard.createProfile('participant')}>
+      <button
+        type="button"
+        disabled={!!wizard.waiting}
+        onClick={() => void wizard.createProfile('participant')}
+      >
         Create Participant Profile
       </button>
     </section>
@@ -237,6 +257,7 @@ export function AddTrainerStep() {
       <p>Trainer Profile id: {wizard.profiles.trainerId ?? 'none'}</p>
       <button
         type="button"
+        disabled={!!wizard.waiting}
         onClick={() => void wizard.addTrainerToGym()}
       >
         Add Trainer to Gym
@@ -261,7 +282,7 @@ export function RoomStep() {
           Room name
           <input value={roomName} onChange={(e) => wizard.setForm('roomName', e.target.value)} />
         </label>
-        <button type="submit">Create Room</button>
+        <button type="submit" disabled={!!wizard.waiting}>Create Room</button>
       </form>
       <h3>Rooms of the selected Gym</h3>
       <ul>
@@ -340,7 +361,7 @@ export function SessionStep() {
           Categories (comma separated)
           <input value={categoriesInput} onChange={(e) => setCategoriesInput(e.target.value)} />
         </label>
-        <button type="submit">Create Session</button>
+        <button type="submit" disabled={!!wizard.waiting}>Create Session</button>
       </form>
       <h3>Created session</h3>
       {wizard.sessionId
@@ -406,7 +427,11 @@ export function ReservationStep() {
         <p>No reserved sessions yet.</p>
       )}
       {selectedSessionId ? (
-        <button type="button" onClick={() => void wizard.reserveSpot(selectedSessionId)}>
+        <button
+          type="button"
+          disabled={!!wizard.waiting}
+          onClick={() => void wizard.reserveSpot(selectedSessionId)}
+        >
           Reserve a Spot
         </button>
       ) : null}
