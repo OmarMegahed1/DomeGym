@@ -307,12 +307,16 @@ export function RoomStep() {
 
 export function SessionStep() {
   const wizard = useWizard();
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [maxParticipants, setMaxParticipants] = useState('1');
-  const [startDateTime, setStartDateTime] = useState('');
-  const [endDateTime, setEndDateTime] = useState('');
-  const [categoriesInput, setCategoriesInput] = useState('');
+  // The six form fields live in the wizard's in-memory `form` state (like
+  // the Gym/Room name fields), so navigating away and back remounts this
+  // step without discarding the entered values (story 45). The values do
+  // not survive a full page reload (only the auth JWT is persisted).
+  const name = wizard.form.sessionName ?? '';
+  const description = wizard.form.sessionDescription ?? '';
+  const maxParticipants = wizard.form.sessionMaxParticipants ?? '1';
+  const startDateTime = wizard.form.sessionStartDateTime ?? '';
+  const endDateTime = wizard.form.sessionEndDateTime ?? '';
+  const categoriesInput = wizard.form.sessionCategories ?? '';
 
   const selectedRoom = wizard.rooms.find((room) => room.id === wizard.roomId);
   const trainerId = wizard.profiles.trainerId ?? null;
@@ -341,31 +345,39 @@ export function SessionStep() {
       <form onSubmit={handleSubmit}>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} />
+          <input value={name} onChange={(e) => wizard.setForm('sessionName', e.target.value)} />
         </label>
         <label>
           Description
-          <input value={description} onChange={(e) => setDescription(e.target.value)} />
+          <input value={description} onChange={(e) => wizard.setForm('sessionDescription', e.target.value)} />
         </label>
         <label>
           Maximum participants
           <input
             type="number"
             value={maxParticipants}
-            onChange={(e) => setMaxParticipants(e.target.value)}
+            onChange={(e) => wizard.setForm('sessionMaxParticipants', e.target.value)}
           />
         </label>
         <label>
           Start date-time
-          <input type="datetime-local" value={startDateTime} onChange={(e) => setStartDateTime(e.target.value)} />
+          <input
+            type="datetime-local"
+            value={startDateTime}
+            onChange={(e) => wizard.setForm('sessionStartDateTime', e.target.value)}
+          />
         </label>
         <label>
           End date-time
-          <input type="datetime-local" value={endDateTime} onChange={(e) => setEndDateTime(e.target.value)} />
+          <input
+            type="datetime-local"
+            value={endDateTime}
+            onChange={(e) => wizard.setForm('sessionEndDateTime', e.target.value)}
+          />
         </label>
         <label>
           Categories (comma separated)
-          <input value={categoriesInput} onChange={(e) => setCategoriesInput(e.target.value)} />
+          <input value={categoriesInput} onChange={(e) => wizard.setForm('sessionCategories', e.target.value)} />
         </label>
         <button type="submit" disabled={!!wizard.waiting}>Create Session</button>
       </form>

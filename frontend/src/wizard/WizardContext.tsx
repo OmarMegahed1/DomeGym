@@ -131,6 +131,16 @@ const PROFILE_LABELS = {
   participant: 'Participant Profile',
 } as const;
 
+// The single mapping from a Profile kind to its id field on ProfileIds.
+// createProfile reads the existing id and writes the new one through this
+// map, so the raw kind ('admin'/'trainer'/'participant') is never used as a
+// profiles key — those raw names are not members of ProfileIds.
+const PROFILE_ID_KEY: Record<ProfileKind, keyof ProfileIds> = {
+  admin: 'adminId',
+  trainer: 'trainerId',
+  participant: 'participantId',
+};
+
 const WizardContext = createContext<WizardContextValue | null>(null);
 
 function errorDetail(error: ApiError, fallback: string): string {
@@ -482,12 +492,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       update((s) => ({ ...s, error: 'You must be signed in first.' }));
       return;
     }
-    const existing: string | undefined =
-      kind === 'admin'
-        ? state.profiles.adminId
-        : kind === 'trainer'
-          ? state.profiles.trainerId
-          : state.profiles.participantId;
+    const idKey = PROFILE_ID_KEY[kind];
+    const existing = state.profiles[idKey];
     if (existing) {
       update((s) => ({
         ...s,
@@ -505,15 +511,23 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       if (!response) {
         throw new ApiError(500, 'Profile creation failed');
       }
-      const nextProfiles = { ...state.profiles, [kind]: response.id };
-      const patch: Partial<WizardState> = { profiles: nextProfiles };
-      if (kind === 'trainer') {
-        patch.trainerId = response.id;
-      }
-      if (kind === 'participant') {
-        patch.participantId = response.id;
-      }
-      update((s) => ({ ...s, ...patch }));
+      // Optimistically patch the explicit profiles.*Id key (via
+      // PROFILE_ID_KEY). This makes the new id usable by later steps
+      // immediately, even if the best-effort profile-list refetch below
+      // fails; that refetch only reconciles the ids with the server's
+      // source of truth.
+      update((s) => {
+        const profiles: ProfileIds = { ...s.profiles };
+        profiles[idKey] = response.id;
+        return {
+          ...s,
+          profiles,
+          // Trainer/Participant ids are mirrored at the top level for the
+          // Session/Reservation actions; Admin has no top-level mirror.
+          trainerId: kind === 'trainer' ? response.id : s.trainerId,
+          participantId: kind === 'participant' ? response.id : s.participantId,
+        };
+      });
       if (kind === 'trainer' || kind === 'participant') {
         trackIdForThisRun(response.id);
       }
