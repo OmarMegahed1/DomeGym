@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { asMock, seedAuth, renderBrowseStep, browseSession } from '../test/testUtils';
+import { createFakeServices } from '../test/fakes';
+import { asMock, seedAuth, renderApp, renderBrowseStep, browseSession } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
 import { ApiError } from '../api/http';
 
@@ -23,6 +24,23 @@ describe('Browse Sessions inline errors', () => {
     setWaitConfig({ intervalMs: 10, timeoutMs: 500 });
     window.localStorage.clear();
     seedAuth();
+  });
+
+  it('asks the User to select a Gym before searching instead of silently returning', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    renderApp(services);
+
+    await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
+    // Wait for the Gym options to load, but leave the placeholder selected.
+    expect(await screen.findByRole('option', { name: 'Gym A' })).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Select a Gym first.');
+    expect(services.session.listSessions).not.toHaveBeenCalled();
   });
 
   it('shows a rejected search error inline next to the Search control', async () => {

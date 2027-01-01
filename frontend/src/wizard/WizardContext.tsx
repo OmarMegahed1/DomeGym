@@ -1244,6 +1244,13 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const searchBrowseSessions = async (): Promise<void> => {
     const { gymId, startDateTime, endDateTime, categories: categoriesInput } = state.browse;
     if (!gymId) {
+      // No request is made: surface the missing selection inline next to the
+      // Search control instead of silently ignoring the click (parallel to
+      // the other "select a parent first" guards).
+      update((s) => ({
+        ...s,
+        browse: { ...s.browse, error: 'Select a Gym first.' },
+      }));
       return;
     }
     const query: SessionQuery = {};
