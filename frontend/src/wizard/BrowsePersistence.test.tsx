@@ -1,24 +1,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { createFakeServices } from '../test/fakes';
-import { renderApp, asMock, seedAuth } from '../test/testUtils';
+import { asMock, seedAuth, renderBrowseStep, browseSession } from '../test/testUtils';
 import { setWaitConfig } from '../wizard/wait';
 import { ApiError } from '../api/http';
-import type { SessionResponse } from '../api/types';
-
-function yogaSession(): SessionResponse {
-  return {
-    id: 'session-1',
-    name: 'Yoga',
-    description: 'desc',
-    numParticipants: 0,
-    maxParticipants: 10,
-    startDateTime: '2026-01-01T10:00',
-    endDateTime: '2026-01-01T11:00',
-    categories: ['Yoga'],
-  };
-}
 
 describe('Browse Sessions view state', () => {
   beforeEach(() => {
@@ -28,16 +13,9 @@ describe('Browse Sessions view state', () => {
   });
 
   it('retains the filters and the result list when navigating away and back', async () => {
-    const services = createFakeServices();
-    asMock(services.gym.listSubscriptions).mockResolvedValue([
-      { id: 'sub-1', subscriptionType: 'Pro' },
-    ]);
-    asMock(services.session.listSessions).mockResolvedValue([yogaSession()]);
-    renderApp(services);
+    const services = await renderBrowseStep();
+    asMock(services.session.listSessions).mockResolvedValue([browseSession()]);
 
-    await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
-    expect(await screen.findByText('Gym A')).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText('Gym'), 'gym-1');
     await userEvent.type(screen.getByLabelText('Start date-time'), '2026-01-01T10:00');
     await userEvent.type(screen.getByLabelText('End date-time'), '2026-01-01T12:00');
     await userEvent.type(screen.getByLabelText('Categories (comma separated)'), 'Yoga');
@@ -59,15 +37,7 @@ describe('Browse Sessions view state', () => {
   });
 
   it('retains an inline search error when navigating away and back', async () => {
-    const services = createFakeServices();
-    asMock(services.gym.listSubscriptions).mockResolvedValue([
-      { id: 'sub-1', subscriptionType: 'Pro' },
-    ]);
-    renderApp(services);
-
-    await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
-    expect(await screen.findByText('Gym A')).toBeInTheDocument();
-    await userEvent.selectOptions(screen.getByLabelText('Gym'), 'gym-1');
+    const services = await renderBrowseStep();
 
     asMock(services.session.listSessions).mockRejectedValue(
       new ApiError(500, 'The session list is unavailable'),

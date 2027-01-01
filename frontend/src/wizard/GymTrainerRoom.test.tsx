@@ -177,40 +177,6 @@ describe('Gym, Trainer Profile, and Room', () => {
     expect(await screen.findByText(/room limit/i)).toBeInTheDocument();
   });
 
-  it('shows an inline error when the Sessions browse search fails', async () => {
-    const services = createFakeServices();
-    // A restored Subscription so the browse step can list the Gym.
-    asMock(services.gym.listSubscriptions).mockResolvedValue(PRO_SUB);
-    renderApp(services);
-    await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
-    // Wait for the Gym to appear in the browse select before searching.
-    await screen.findByText('Gym A');
-    await userEvent.selectOptions(screen.getByLabelText('Gym'), 'gym-1');
-
-    // A failing browse shows the service error inline (story 44).
-    asMock(services.session.listSessions).mockRejectedValue(
-      new ApiError(500, 'The session list is unavailable'),
-    );
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(
-      await screen.findByText('The session list is unavailable'),
-    ).toBeInTheDocument();
-
-    // A successful search clears the error and shows the results.
-    asMock(services.session.listSessions).mockResolvedValue([
-      {
-        id: 'session-1',
-        name: 'Yoga',
-        description: 'desc',
-        numParticipants: 0,
-        maxParticipants: 10,
-        startDateTime: '2026-01-01T10:00',
-        endDateTime: '2026-01-01T11:00',
-        categories: ['Yoga'],
-      },
-    ]);
-    await userEvent.click(screen.getByRole('button', { name: 'Search' }));
-    expect(await screen.findByText(/Yoga \(participants: 0\/10\)/)).toBeInTheDocument();
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-  });
+  // The Sessions browse search error/clear flow (story 44) is covered
+  // end-to-end in BrowseErrorHandling.test.tsx.
 });

@@ -1245,7 +1245,16 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         browse: { ...s.browse, results: results ?? [], error: null },
       }));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Search failed.';
+      // Keep the Browse slice self-contained (its error renders next to the
+      // search form, not in the global banner), but reuse the shared message
+      // normalization so a generic ProblemDetails body gets a contextual
+      // fallback instead of the bare "Request failed" text.
+      const message =
+        error instanceof ApiError
+          ? errorDetail(error, 'Search failed.')
+          : error instanceof Error
+            ? error.message
+            : 'Search failed.';
       update((s) => ({
         ...s,
         browse: { ...s.browse, results: null, error: message },

@@ -5,7 +5,8 @@ import { AuthProvider } from '../auth/AuthContext';
 import { Shell } from '../components/App';
 import { ServicesProvider } from '../services';
 import { WizardProvider } from '../wizard/WizardContext';
-import type { FakeServices } from './fakes';
+import { createFakeServices, type FakeServices } from './fakes';
+import type { SessionResponse } from '../api/types';
 
 // Renders the app with the injected fake services behind the auth and
 // wizard providers — the shared harness for the step-wizard feature tests.
@@ -72,4 +73,41 @@ export async function fillSessionForm(overrides: Record<string, string> = {}): P
   await userEvent.type(screen.getByLabelText('Start date-time'), overrides.startDateTime ?? '2026-01-01T10:00');
   await userEvent.type(screen.getByLabelText('End date-time'), overrides.endDateTime ?? '2026-01-01T11:00');
   await userEvent.type(screen.getByLabelText('Categories (comma separated)'), overrides.categories ?? 'Yoga');
+}
+
+// Builds a representative Session response for the Browse/Reservation lists.
+export function browseSession(overrides: Partial<SessionResponse> = {}): SessionResponse {
+  return {
+    id: 'session-1',
+    name: 'Yoga',
+    description: 'desc',
+    numParticipants: 0,
+    maxParticipants: 10,
+    startDateTime: '2026-01-01T10:00',
+    endDateTime: '2026-01-01T11:00',
+    categories: ['Yoga'],
+    ...overrides,
+  };
+}
+
+// Navigates to step 11 (Browse Sessions) and selects the restored Gym A.
+// Assumes the app is already rendered with a Subscription/Gym fake whose
+// Gym list contains { id: 'gym-1', name: 'Gym A' }.
+export async function goToBrowseStep(): Promise<void> {
+  await userEvent.click(screen.getByRole('button', { name: /11\. Sessions/ }));
+  expect(await screen.findByText('Gym A')).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByLabelText('Gym'), 'gym-1');
+}
+
+// Shared arrange for the Browse specs: a rendered wizard with a restored
+// Pro Subscription and Gym A, opened on the Browse Sessions step with that
+// Gym selected. The returned fakes can be overridden per test.
+export async function renderBrowseStep(): Promise<FakeServices> {
+  const services = createFakeServices();
+  asMock(services.gym.listSubscriptions).mockResolvedValue([
+    { id: 'sub-1', subscriptionType: 'Pro' },
+  ]);
+  renderApp(services);
+  await goToBrowseStep();
+  return services;
 }
