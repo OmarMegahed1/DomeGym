@@ -74,6 +74,11 @@ public class CreateRoomCommandHandlerTests
             return Task.FromResult(_gyms.FirstOrDefault(gym => gym.Id == id));
         }
 
+        public Task<Gym?> GetByRoomIdAsync(Guid roomId)
+        {
+            return Task.FromResult(_gyms.FirstOrDefault(gym => gym.HasRoom(roomId)));
+        }
+
         public Task<bool> ExistsAsync(Guid id)
         {
             return Task.FromResult(_gyms.Any(gym => gym.Id == id));

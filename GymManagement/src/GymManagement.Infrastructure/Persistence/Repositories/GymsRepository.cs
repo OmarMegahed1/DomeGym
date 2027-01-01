@@ -32,6 +32,15 @@ public class GymsRepository : IGymsRepository
         return await _dbContext.Gyms.FirstOrDefaultAsync(gym => gym.Id == id);
     }
 
+    public async Task<Gym?> GetByRoomIdAsync(Guid roomId)
+    {
+        // Room ids are persisted as a converted id-list column on the Gym
+        // (there is no Rooms table in this service), so the match cannot be
+        // translated to SQL; materialize the Gyms and match in memory.
+        var gyms = await _dbContext.Gyms.ToListAsync();
+        return gyms.FirstOrDefault(gym => gym.RoomIds.Contains(roomId));
+    }
+
     public async Task<List<Gym>> ListSubscriptionGyms(Guid subscriptionId)
     {
         return await _dbContext.Gyms
