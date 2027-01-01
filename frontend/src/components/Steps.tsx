@@ -1,9 +1,9 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '../auth/AuthContext';
-import { useServices } from '../services';
 import { useWizard } from '../wizard/WizardContext';
+import { parseCsvList } from '../wizard/csv';
 import { SUBSCRIPTION_TYPES } from '../api/types';
-import type { SessionResponse, SessionQuery, SubscriptionType } from '../api/types';
+import type { SubscriptionType } from '../api/types';
 
 const SUBSCRIPTION_CAPACITY_INFO: Record<SubscriptionType, string> = {
   Free: '1 gym, 1 room',
@@ -323,10 +323,7 @@ export function SessionStep() {
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const categories = categoriesInput
-      .split(',')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
+    const categories = parseCsvList(categoriesInput);
     await wizard.createSession({
       name,
       description,
@@ -407,9 +404,14 @@ export function SessionStep() {
 
 export function ReservationStep() {
   const wizard = useWizard();
-  const [selectedSessionId, setSelectedSessionId] = useState('');
-  const sessions = wizard.sessions;
-  const selectedSession = sessions.find((item) => item.id === selectedSessionId);
+  // The Session response carries no gymId, so the wizard tags stored
+  // Sessions with their owning Gym; the dropdown shows only the selected
+  // Gym's Sessions (other Gyms' Sessions are retained in state, not deleted).
+  const sessions = wizard.sessions.filter((session) => session.gymId === wizard.gymId);
+  // The selection lives in wizard state so it survives back/forward
+  // remounts and defaults to the Session just scheduled.
+  const selectedSessionId = wizard.reservationSessionId ?? '';
+  const selectedSession = sessions.find((item) => item.id === selectedSessionId) ?? null;
 
   return (
     <section>
@@ -419,7 +421,7 @@ export function ReservationStep() {
         Session
         <select
           value={selectedSessionId}
-          onChange={(e) => setSelectedSessionId(e.target.value)}
+          onChange={(e) => wizard.selectReservationSession(e.target.value)}
         >
           <option value="">Select a session</option>
           {sessions.map((session) => (
@@ -444,11 +446,11 @@ export function ReservationStep() {
       ) : (
         <p>No reserved sessions yet.</p>
       )}
-      {selectedSessionId ? (
+      {selectedSession ? (
         <button
           type="button"
           disabled={!!wizard.waiting}
-          onClick={() => void wizard.reserveSpot(selectedSessionId)}
+          onClick={() => void wizard.reserveSpot(selectedSession.id)}
         >
           Reserve a Spot
         </button>
@@ -463,51 +465,27 @@ export function ReservationStep() {
 }
 
 export function SessionsBrowseStep() {
-  const services = useServices();
   const wizard = useWizard();
-  const [gymId, setGymId] = useState('');
-  const [startDateTime, setStartDateTime] = useState('');
-  const [endDateTime, setEndDateTime] = useState('');
-  const [categoriesInput, setCategoriesInput] = useState('');
-  const [results, setResults] = useState<SessionResponse[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const search = async () => {
-    if (!gymId) {
-      return;
-    }
-    const query: SessionQuery = {};
-    if (startDateTime) {
-      query.startDateTime = startDateTime;
-    }
-    if (endDateTime) {
-      query.endDateTime = endDateTime;
-    }
-    const categories = categoriesInput
-      .split(',')
-      .map((item) => item.trim())
-      .filter((item) => item.length > 0);
-    if (categories.length > 0) {
-      query.categories = categories;
-    }
-    try {
-      const sessions = await services.session.listSessions(gymId, query);
-      setResults(sessions ?? []);
-      setError(null);
-    } catch (searchError) {
-      setResults(null);
-      setError(
-        searchError instanceof Error ? searchError.message : 'Search failed.',
-      );
-    }
-  };
+  // The whole search view (filters, results, inline error) is persisted in
+  // wizard state so navigating away and back does not reset it (story 45).
+  const {
+    gymId,
+    startDateTime,
+    endDateTime,
+    categories: categoriesInput,
+    results,
+    error,
+  } = wizard.browse;
 
   return (
     <section>
       <h2>Browse Sessions</h2>
       <label>
         Gym
-        <select value={gymId} onChange={(e) => setGymId(e.target.value)}>
+        <select
+          value={gymId}
+          onChange={(e) => wizard.setBrowseField('gymId', e.target.value)}
+        >
           <option value="">Select a gym</option>
           {wizard.gyms.map((gym) => (
             <option key={gym.id} value={gym.id}>
@@ -518,17 +496,28 @@ export function SessionsBrowseStep() {
       </label>
       <label>
         Start date-time
-        <input type="datetime-local" value={startDateTime} onChange={(e) => setStartDateTime(e.target.value)} />
+        <input
+          type="datetime-local"
+          value={startDateTime}
+          onChange={(e) => wizard.setBrowseField('startDateTime', e.target.value)}
+        />
       </label>
       <label>
         End date-time
-        <input type="datetime-local" value={endDateTime} onChange={(e) => setEndDateTime(e.target.value)} />
+        <input
+          type="datetime-local"
+          value={endDateTime}
+          onChange={(e) => wizard.setBrowseField('endDateTime', e.target.value)}
+        />
       </label>
       <label>
         Categories (comma separated)
-        <input value={categoriesInput} onChange={(e) => setCategoriesInput(e.target.value)} />
+        <input
+          value={categoriesInput}
+          onChange={(e) => wizard.setBrowseField('categories', e.target.value)}
+        />
       </label>
-      <button type="button" onClick={() => void search()}>
+      <button type="button" onClick={() => void wizard.searchBrowseSessions()}>
         Search
       </button>
       {error ? <div className="form-error" role="alert">{error}</div> : null}

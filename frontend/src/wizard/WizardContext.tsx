@@ -8,11 +8,13 @@ import type {
   GymResponse,
   ProfileIds,
   RoomResponse,
+  SessionQuery,
   SessionResponse,
   SubscriptionResponse,
   SubscriptionType,
 } from '../api/types';
 import { waitFor, PropagationTimeoutError } from './wait';
+import { parseCsvList } from './csv';
 
 export const STEP_TITLES = [
   'Sign in',
@@ -43,6 +45,28 @@ export type ProfileKind = 'admin' | 'trainer' | 'participant';
 
 export type AdminPropagation = 'unknown' | 'waiting' | 'ready' | 'timed-out';
 
+// A Session held in wizard state carries the Gym it was created/listed
+// under. The Session API response omits gymId/roomId (see docs/specs/
+// frontend.md), so the wizard records the owning Gym itself to scope the
+// Reservation dropdown to the selected Gym and avoid mixing Gyms.
+export type WizardSession = SessionResponse & { gymId: string | null };
+
+// The Browse Sessions step is a self-contained search view, but its
+// filters, results, and inline error are held in wizard state so the view
+// survives back/forward remounts like the rest of the wizard (story 45).
+export interface BrowseState {
+  gymId: string;
+  startDateTime: string;
+  endDateTime: string;
+  categories: string;
+  results: SessionResponse[] | null;
+  error: string | null;
+}
+
+// The Browse filter fields that are plain strings (results/error are set by
+// the search action, not by an input).
+export type BrowseFilterField = 'gymId' | 'startDateTime' | 'endDateTime' | 'categories';
+
 export interface WizardState {
   step: number;
   form: Record<string, string>;
@@ -55,11 +79,19 @@ export interface WizardState {
   roomId: string | null;
   trainerId: string | null;
   participantId: string | null;
-  sessions: SessionResponse[];
+  sessions: WizardSession[];
   // Sessions the Participant has reserved (refreshed from
   // GET /participants/{participantId}/sessions).
   participantSessions: SessionResponse[];
+  // The last Session created in this run; drives the Session step's
+  // "Created session" confirmation panel.
   sessionId: string | null;
+  // The Session selected in the Reservation step's dropdown (the <entity>Id
+  // selection parallel to gymId/roomId). It is separate from sessionId because
+  // the User may reserve a different listed Session than the one just
+  // created; it defaults to the new Session, survives back/forward remounts,
+  // and is cleared when the selected Gym changes.
+  reservationSessionId: string | null;
   error: string | null;
   notice: string | null;
   waiting: string | null;
@@ -67,6 +99,8 @@ export interface WizardState {
   // The step whose cross-service wait timed out. Drives the Retry button so
   // it retries the wait that actually failed, not whatever step is open.
   waitFailureStep: number | null;
+  // Persisted Browse Sessions search view (filters + last result/error).
+  browse: BrowseState;
 }
 
 export interface CreateSessionValues {
@@ -94,6 +128,7 @@ interface WizardContextValue extends WizardState {
   createGym: (name: string) => Promise<void>;
   selectGym: (id: string) => void;
   selectRoom: (id: string) => void;
+  selectReservationSession: (id: string) => void;
   addTrainerToGym: () => Promise<void>;
   createRoom: (name: string) => Promise<void>;
   deleteRoom: (roomId: string) => Promise<void>;
@@ -101,6 +136,8 @@ interface WizardContextValue extends WizardState {
   reserveSpot: (sessionId: string) => Promise<void>;
   cancelReservation: (sessionId: string) => Promise<void>;
   retryWait: () => Promise<void>;
+  setBrowseField: (field: BrowseFilterField, value: string) => void;
+  searchBrowseSessions: () => Promise<void>;
 }
 
 const initialState: WizardState = {
@@ -118,11 +155,20 @@ const initialState: WizardState = {
   sessions: [],
   participantSessions: [],
   sessionId: null,
+  reservationSessionId: null,
   error: null,
   notice: null,
   waiting: null,
   waitFailed: false,
   waitFailureStep: null,
+  browse: {
+    gymId: '',
+    startDateTime: '',
+    endDateTime: '',
+    categories: '',
+    results: null,
+    error: null,
+  },
 };
 
 const PROFILE_LABELS = {
@@ -206,10 +252,14 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   // completed, so that the same id is never waited for twice.
   const propagatedIds = useRef(new Set<string>());
   // The request of a Session creation that is pending on the Trainer
-  // Profile propagation, so the wait's Retry can re-attempt it.
-  const pendingSessionRequest = useRef<{ roomId: string; request: CreateSessionRequest } | null>(
-    null,
-  );
+  // Profile propagation, so the wait's Retry can re-attempt it. The owning
+  // Gym id is captured at submit time (the Session response omits gymId) so
+  // a Gym switch during the wait cannot re-tag the created Session.
+  const pendingSessionRequest = useRef<{
+    roomId: string;
+    gymId: string | null;
+    request: CreateSessionRequest;
+  } | null>(null);
   // The request of a Reservation that is pending on the Participant
   // Profile propagation, so the wait's Retry can finish it. Only the
   // Session id is needed: reserveSpot re-reads the Participant id.
@@ -456,7 +506,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         // attempt creates the Session).
         const pending = pendingSessionRequest.current;
         if (pending) {
-          await scheduleSession(pending.roomId, pending.request);
+          await scheduleSession(pending.roomId, pending.request, pending.gymId);
         }
       },
       [STEP.reservation]: async () => {
@@ -718,15 +768,31 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const selectGym = (id: string): void => {
+    const gymChanged = state.gymId !== id;
+    // Switching Gym invalidates a Reservation interrupted by a Participant
+    // propagation timeout: its global Retry must not reserve a Session that
+    // belongs to the old Gym and is no longer selectable. A Session-creation
+    // Retry is intentionally left armed (it creates a resource in its own
+    // captured Gym).
+    if (gymChanged) {
+      pendingReservation.current = null;
+    }
     update((s) => ({
       ...s,
       gymId: id,
       // A Room of a previously selected Gym is not valid for the
       // new Gym, so the Room selection and the Room list are
       // cleared when the Gym changes (they are kept when the
-      // same Gym is re-selected).
+      // same Gym is re-selected). The Reservation Session selection is
+      // cleared for the same reason: it belongs to the old Gym's Sessions.
       roomId: s.gymId === id ? s.roomId : null,
       rooms: s.gymId === id ? s.rooms : [],
+      reservationSessionId: s.gymId === id ? s.reservationSessionId : null,
+      // Dismiss a Reservation-step timeout banner/Retry that belonged to the
+      // old Gym; leave Session/Room wait banners untouched.
+      ...(s.gymId !== id && s.waitFailureStep === STEP.reservation
+        ? { waitFailed: false, waitFailureStep: null, error: null }
+        : {}),
     }));
     // Load the selected Gym's Rooms so the Room step can list them
     // (a Gym that already has Rooms shows them) and so they can be
@@ -736,6 +802,10 @@ export function WizardProvider({ children }: { children: ReactNode }) {
 
   const selectRoom = (id: string): void => {
     update((s) => ({ ...s, roomId: id }));
+  };
+
+  const selectReservationSession = (id: string): void => {
+    update((s) => ({ ...s, reservationSessionId: id || null }));
   };
 
   const addTrainerToGym = async (): Promise<void> => {
@@ -836,12 +906,31 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const refreshSessions = async (): Promise<void> => {
-    if (!state.gymId) {
+    const gymId = state.gymId;
+    if (!gymId) {
       return;
     }
     try {
-      const sessions = await services.session.listSessions(state.gymId);
-      update((s) => ({ ...s, sessions: sessions ?? [] }));
+      const sessions = await services.session.listSessions(gymId);
+      update((s) => {
+        const incoming: WizardSession[] = (sessions ?? []).map((session) => ({
+          ...session,
+          gymId,
+        }));
+        const incomingIds = new Set(incoming.map((session) => session.id));
+        // The list endpoint is Gym-scoped. Keep Sessions belonging to other
+        // Gyms (the Reservation dropdown filters by Gym rather than deleting
+        // them) and keep locally created Sessions of this Gym that the
+        // asynchronous read model has not projected yet; upsert the fresh
+        // Gym-scoped rows by id so participant counts refresh.
+        const preserved = s.sessions.filter((existing) => {
+          if (existing.gymId !== gymId) {
+            return true;
+          }
+          return !incomingIds.has(existing.id);
+        });
+        return { ...s, sessions: [...incoming, ...preserved] };
+      });
     } catch {
       // best-effort refresh
     }
@@ -859,7 +948,11 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       if (session) {
         update((s) => ({
           ...s,
-          sessions: s.sessions.map((item) => (item.id === session.id ? session : item)),
+          // Preserve the wizard-recorded owning Gym tag when refreshing
+          // the Session's participant count from the body-less 204 flow.
+          sessions: s.sessions.map((item) =>
+            item.id === session.id ? { ...session, gymId: item.gymId } : item,
+          ),
         }));
       }
     }
@@ -875,6 +968,10 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       }));
       return;
     }
+    // Freeze the owning Gym at submit time: the create can await propagation
+    // and the User may switch Gym in the meantime, but the Room/Session
+    // being created still belongs to this Gym.
+    const owningGymId = state.gymId;
     const validationError = validateSessionInput(values);
     if (validationError) {
       setError(validationError);
@@ -901,7 +998,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       trainerId: state.trainerId,
       categories: values.categories,
     };
-    await scheduleSession(state.roomId, request);
+    await scheduleSession(state.roomId, request, owningGymId);
   };
 
   // Schedules a Session with the given createSession request.
@@ -911,7 +1008,11 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   // same createSession is retried until the Trainer propagates.
   // The successful attempt creates the Session (no spurious
   // resource).
-  const scheduleSession = async (roomId: string, request: CreateSessionRequest): Promise<void> => {
+  const scheduleSession = async (
+    roomId: string,
+    request: CreateSessionRequest,
+    owningGymId: string | null,
+  ): Promise<void> => {
     // Block a double-clicked Submit from issuing a second createSession.
     if (sessionSubmitting.current) {
       return;
@@ -939,7 +1040,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       try {
         if (!(await attemptOnce())) {
           // Remember the request so the wait's Retry can re-attempt it.
-          pendingSessionRequest.current = { roomId, request };
+          pendingSessionRequest.current = { roomId, gymId: owningGymId, request };
           const propagated = await runWait(
             STEP.session,
             'Waiting for the Trainer Profile to propagate into Session Reservation',
@@ -969,7 +1070,18 @@ export function WizardProvider({ children }: { children: ReactNode }) {
           waitFailed: false,
           waitFailureStep: null,
           sessionId: created.id,
-          sessions: [created, ...s.sessions],
+          // Preselect the new Session for Reserving only while the User is
+          // still on its owning Gym; if they switched Gym during the wait,
+          // leave the current (cleared) Reservation selection untouched.
+          reservationSessionId:
+            s.gymId === owningGymId ? created.id : s.reservationSessionId,
+          // Tag the Session with the Gym captured at submit time (the
+          // Session response omits gymId), and de-duplicate by id like the
+          // Gym/Room lists.
+          sessions: [
+            { ...created, gymId: owningGymId },
+            ...s.sessions.filter((existing) => existing.id !== created.id),
+          ],
         }));
       } catch (error) {
         // A real (non-timeout) failure: no Retry banner is shown, so
@@ -1058,6 +1170,48 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const setBrowseField = (field: BrowseFilterField, value: string): void => {
+    update((s) => {
+      const browse = { ...s.browse };
+      browse[field] = value;
+      return { ...s, browse };
+    });
+  };
+
+  // Runs the Browse Sessions search for the persisted filters. The error is
+  // stored on the Browse slice (inline next to the search form), not the
+  // global wizard error banner, matching the step's self-contained UX.
+  const searchBrowseSessions = async (): Promise<void> => {
+    const { gymId, startDateTime, endDateTime, categories: categoriesInput } = state.browse;
+    if (!gymId) {
+      return;
+    }
+    const query: SessionQuery = {};
+    if (startDateTime) {
+      query.startDateTime = startDateTime;
+    }
+    if (endDateTime) {
+      query.endDateTime = endDateTime;
+    }
+    const categories = parseCsvList(categoriesInput);
+    if (categories.length > 0) {
+      query.categories = categories;
+    }
+    try {
+      const results = await services.session.listSessions(gymId, query);
+      update((s) => ({
+        ...s,
+        browse: { ...s.browse, results: results ?? [], error: null },
+      }));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Search failed.';
+      update((s) => ({
+        ...s,
+        browse: { ...s.browse, results: null, error: message },
+      }));
+    }
+  };
+
   const adminPending = state.adminPropagation === 'waiting' || state.adminPropagation === 'timed-out';
   const isStepBlocked = (step: number): boolean =>
     adminPending && (step === STEP.subscription || step === STEP.gym);
@@ -1076,6 +1230,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     createGym,
     selectGym,
     selectRoom,
+    selectReservationSession,
     addTrainerToGym,
     createRoom,
     deleteRoom,
@@ -1083,6 +1238,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     reserveSpot,
     cancelReservation,
     retryWait,
+    setBrowseField,
+    searchBrowseSessions,
   };
 
   return <WizardContext.Provider value={value}>{children}</WizardContext.Provider>;

@@ -400,4 +400,124 @@ describe('Trainer/Participant propagation waits', () => {
     expect(await screen.findByText('Session id: session-1')).toBeInTheDocument();
     expect(createCalls).toBe(1);
   });
+
+  it('keeps a Session created during a Gym switch tagged to its original Gym and does not preselect it in the new Gym', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listGyms).mockResolvedValue([
+      { id: 'gym-1', name: 'Gym A' },
+      { id: 'gym-2', name: 'Gym B' },
+    ]);
+    asMock(services.session.listRooms).mockImplementation(async (gymId: string) =>
+      gymId === 'gym-2'
+        ? [{ id: 'room-2', name: 'Room B' }]
+        : [{ id: 'room-1', name: 'Room A' }],
+    );
+
+    // The first createSession attempt signals Trainer propagation pending;
+    // the retry attempt is held on a gate until after the User switches Gym.
+    let releaseCreate!: (session: SessionResponse) => void;
+    const retryGate = new Promise<SessionResponse>((resolve) => {
+      releaseCreate = resolve;
+    });
+    let createCalls = 0;
+    let capturedRequest: CreateSessionRequest | undefined;
+    asMock(services.session.createSession).mockImplementation(
+      async (_roomId: string, request: CreateSessionRequest) => {
+        createCalls += 1;
+        if (createCalls === 1) {
+          throw new ApiError(404, 'Trainer not found');
+        }
+        capturedRequest = request;
+        return retryGate;
+      },
+    );
+
+    renderApp(services);
+    await goToSessionStep();
+    await fillSessionForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Create Session' }));
+    expect(
+      await screen.findByText(/Waiting for the Trainer Profile to propagate/),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(createCalls).toBe(2));
+
+    // Switch to Gym B while the retried creation is still in flight.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym B/)).toBeInTheDocument();
+    const gymSelects = screen.getAllByRole('button', { name: 'Select' });
+    await userEvent.click(gymSelects[1]);
+
+    // The delayed creation now succeeds in Gym A's Room.
+    releaseCreate(sessionResponse('session-1', capturedRequest as CreateSessionRequest));
+    await waitFor(() =>
+      expect(
+        screen.queryByText(/Waiting for the Trainer Profile to propagate/),
+      ).not.toBeInTheDocument(),
+    );
+
+    // In Gym B the Session is neither listed nor preselected, so it cannot
+    // be reserved from the wrong Gym.
+    await userEvent.click(screen.getByRole('button', { name: /10\. Reservation/ }));
+    expect(await screen.findByRole('heading', { name: 'Reservation' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /Yoga class/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Reserve a Spot' })).toBeNull();
+    expect(screen.getByRole('combobox')).toHaveValue('');
+
+    // Back in Gym A the Session is listed under its submit-time Gym.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    const gymSelectsBack = screen.getAllByRole('button', { name: 'Select' });
+    await userEvent.click(gymSelectsBack[0]);
+    await userEvent.click(screen.getByRole('button', { name: /10\. Reservation/ }));
+    expect(await screen.findByRole('option', { name: /Yoga class/ })).toBeInTheDocument();
+    expect(services.session.createReservation).not.toHaveBeenCalled();
+  });
+
+  it('invalidates the pending Reservation Retry when the User switches Gym after a Participant timeout', async () => {
+    const services = createFakeServices();
+    setWaitConfig({ intervalMs: 5, timeoutMs: 50 });
+    mockParticipantCreatedThisRun(services);
+    asMock(services.session.listParticipantSessions).mockRejectedValue(
+      new ApiError(404, 'Participant not found'),
+    );
+    asMock(services.gym.listGyms).mockResolvedValue([
+      { id: 'gym-1', name: 'Gym A' },
+      { id: 'gym-2', name: 'Gym B' },
+    ]);
+    asMock(services.session.listRooms).mockImplementation(async (gymId: string) =>
+      gymId === 'gym-2'
+        ? [{ id: 'room-2', name: 'Room B' }]
+        : [{ id: 'room-1', name: 'Room A' }],
+    );
+
+    renderApp(services);
+    await createParticipantAndReachSession();
+
+    // The Session is auto-selected; Reserve waits on the unpropagated
+    // Participant and times out, arming the global Retry.
+    await userEvent.click(screen.getByRole('button', { name: /10\. Reservation/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Reserve a Spot' }));
+    expect(
+      await screen.findByText(/The Participant Profile has not propagated/),
+    ).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    expect(services.session.createReservation).not.toHaveBeenCalled();
+
+    // Switch to Gym B: the Reservation-scoped timeout banner and its Retry
+    // are dismissed and the pending Reservation is dropped.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym B/)).toBeInTheDocument();
+    const gymSelects = screen.getAllByRole('button', { name: 'Select' });
+    await userEvent.click(gymSelects[1]);
+
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByText(/Propagation timed out/)).not.toBeInTheDocument();
+
+    // Even after the Participant would propagate, no stale Retry reserves
+    // the old Gym's Session.
+    asMock(services.session.listParticipantSessions).mockResolvedValue([]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(services.session.createReservation).not.toHaveBeenCalled();
+  });
 });
