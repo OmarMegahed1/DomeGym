@@ -31,7 +31,9 @@ public class CreateRoomCommandHandler : IRequestHandler<CreateRoomCommand, Error
 
         if (subscription is null)
         {
-            return Error.Unexpected(description: "Subscription not found");
+            // A Gym without its Subscription row is a missing dependent
+            // resource, not an unexpected server fault: map to 404.
+            return Error.NotFound(description: "Subscription not found");
         }
 
         var room = new Room(
