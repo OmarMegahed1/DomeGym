@@ -87,8 +87,7 @@ export function Shell() {
             {wizard.waitFailureStep === STEP.session && wizard.sessionRetryGymName ? (
               <span className="retry-target-gym">
                 {' '}
-                The Session will be created in the selected Gym (
-                {wizard.sessionRetryGymName}).
+                The Session will be created in {wizard.sessionRetryGymName}.
               </span>
             ) : null}
             <button type="button" className="button" onClick={() => void wizard.retryWait()}>

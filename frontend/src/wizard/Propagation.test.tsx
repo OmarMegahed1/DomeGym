@@ -615,9 +615,7 @@ describe('Trainer/Participant propagation waits', () => {
     const retryButton = await screen.findByRole('button', { name: 'Retry' });
     const retryBanner = retryButton.closest('.form-error') ?? retryButton.parentElement;
     expect(retryBanner).not.toBeNull();
-    expect(retryBanner).toHaveTextContent(
-      /Session will be created in the selected Gym \(Gym A\)/,
-    );
+    expect(retryBanner).toHaveTextContent(/Session will be created in Gym A/);
     expect(retryBanner).not.toHaveTextContent(/Gym B/);
   });
 });
