@@ -99,6 +99,11 @@ export interface WizardState {
   // The step whose cross-service wait timed out. Drives the Retry button so
   // it retries the wait that actually failed, not whatever step is open.
   waitFailureStep: number | null;
+  // Display name of the Gym that a pending/timed-out Session creation is
+  // bound to (captured at submit time). The Session Retry banner shows it so
+  // the target stays clear after the User switches Gym. Null when no Session
+  // creation is pending.
+  sessionRetryGymName: string | null;
   // Persisted Browse Sessions search view (filters + last result/error).
   browse: BrowseState;
 }
@@ -161,6 +166,7 @@ const initialState: WizardState = {
   waiting: null,
   waitFailed: false,
   waitFailureStep: null,
+  sessionRetryGymName: null,
   browse: {
     gymId: '',
     startDateTime: '',
@@ -258,6 +264,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   const pendingSessionRequest = useRef<{
     roomId: string;
     gymId: string | null;
+    gymName: string | null;
     request: CreateSessionRequest;
   } | null>(null);
   // The request of a Reservation that is pending on the Participant
@@ -506,7 +513,12 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         // attempt creates the Session).
         const pending = pendingSessionRequest.current;
         if (pending) {
-          await scheduleSession(pending.roomId, pending.request, pending.gymId);
+          await scheduleSession(
+            pending.roomId,
+            pending.request,
+            pending.gymId,
+            pending.gymName,
+          );
         }
       },
       [STEP.reservation]: async () => {
@@ -835,14 +847,16 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   // propagated yet is simply absent from the list: "not yet". Any
   // other read error (a 5xx) is a failure of the read itself and is
   // surfaced instead of burning the timeout.
-  const ensureRoomPropagated = async (roomId: string | null): Promise<boolean> => {
+  const ensureRoomPropagated = async (
+    roomId: string | null,
+    gymId: string | null = state.gymId,
+  ): Promise<boolean> => {
     return ensureCreatedIdPropagated(
       STEP.room,
       'Waiting for the Room to propagate to Session Reservation',
       roomId,
       () =>
         probeReadiness(async () => {
-          const gymId = state.gymId;
           if (!gymId) {
             return false;
           }
@@ -853,7 +867,11 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const createRoom = async (name: string): Promise<void> => {
-    if (!state.gymId) {
+    // Freeze the owning Gym at submit time: the POST and the propagation wait
+    // are async and the User may switch Gym meanwhile, but the Room is created
+    // in (and probed/refreshed for) this Gym.
+    const owningGymId = state.gymId;
+    if (!owningGymId) {
       update((s) => ({ ...s, error: 'Select a Gym first.' }));
       return;
     }
@@ -862,25 +880,35 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       return;
     }
     try {
-      const room = await services.gym.createRoom(state.gymId, { name: name.trim() });
+      const room = await services.gym.createRoom(owningGymId, { name: name.trim() });
       if (!room) {
         throw new ApiError(500, 'Room creation failed');
       }
-      // The Room list is keyed by id: a Room whose id is already
-      // listed (e.g. it is already in the read model) replaces
-      // that entry instead of duplicating it.
-      update((s) => ({
-        ...s,
-        rooms: [...s.rooms.filter((existing) => existing.id !== room.id), room],
-      }));
-      update((s) => ({ ...s, roomId: room.id }));
       trackIdForThisRun(room.id);
-      // Wait until the Room appears in the Session Reservation room
-      // list. runWait sets waitFailed on timeout; a real error from
-      // the room read (not a timeout) is surfaced by the catch.
-      const propagated = await ensureRoomPropagated(room.id);
+      // Surface the optimistic Room and select it only while the User is
+      // still viewing its owning Gym. If they switched Gym during the POST,
+      // leave the current Gym's list/selection untouched; the Room is still
+      // tracked and probed below and appears when its Gym is revisited.
+      update((s) => {
+        if (s.gymId !== owningGymId) {
+          return s;
+        }
+        return {
+          ...s,
+          // The Room list is keyed by id: a Room already listed (e.g. in the
+          // read model) replaces that entry instead of duplicating it.
+          rooms: [...s.rooms.filter((existing) => existing.id !== room.id), room],
+          roomId: room.id,
+        };
+      });
+      // Wait until the Room appears in the owning Gym's Session Reservation
+      // room list. runWait sets waitFailed on timeout; a real read error is
+      // surfaced by the catch.
+      const propagated = await ensureRoomPropagated(room.id, owningGymId);
       if (propagated) {
-        await loadRoomsForGym(state.gymId);
+        // loadRoomsForGym itself discards the result if the selected Gym has
+        // since changed; pass the captured id so the correct Gym is fetched.
+        await loadRoomsForGym(owningGymId);
       }
     } catch (error) {
       applyError(error);
@@ -972,6 +1000,8 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     // and the User may switch Gym in the meantime, but the Room/Session
     // being created still belongs to this Gym.
     const owningGymId = state.gymId;
+    const owningGymName =
+      state.gyms.find((gym) => gym.id === owningGymId)?.name ?? null;
     const validationError = validateSessionInput(values);
     if (validationError) {
       setError(validationError);
@@ -980,7 +1010,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     // The Room must have propagated into Session Reservation before
     // the Session can be scheduled (the service looks the Room up).
     try {
-      if (!(await ensureRoomPropagated(state.roomId))) {
+      if (!(await ensureRoomPropagated(state.roomId, owningGymId))) {
         setError('The selected Room has not appeared in Session Reservation yet.');
         return;
       }
@@ -998,7 +1028,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       trainerId: state.trainerId,
       categories: values.categories,
     };
-    await scheduleSession(state.roomId, request, owningGymId);
+    await scheduleSession(state.roomId, request, owningGymId, owningGymName);
   };
 
   // Schedules a Session with the given createSession request.
@@ -1012,6 +1042,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     roomId: string,
     request: CreateSessionRequest,
     owningGymId: string | null,
+    owningGymName: string | null,
   ): Promise<void> => {
     // Block a double-clicked Submit from issuing a second createSession.
     if (sessionSubmitting.current) {
@@ -1040,7 +1071,15 @@ export function WizardProvider({ children }: { children: ReactNode }) {
       try {
         if (!(await attemptOnce())) {
           // Remember the request so the wait's Retry can re-attempt it.
-          pendingSessionRequest.current = { roomId, gymId: owningGymId, request };
+          pendingSessionRequest.current = {
+            roomId,
+            gymId: owningGymId,
+            gymName: owningGymName,
+            request,
+          };
+          // Label the (possibly timed-out) Retry banner with the Gym this
+          // Session will be created in; the label survives a Gym switch.
+          update((s) => ({ ...s, sessionRetryGymName: owningGymName }));
           const propagated = await runWait(
             STEP.session,
             'Waiting for the Trainer Profile to propagate into Session Reservation',
@@ -1069,6 +1108,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
           error: null,
           waitFailed: false,
           waitFailureStep: null,
+          sessionRetryGymName: null,
           sessionId: created.id,
           // Preselect the new Session for Reserving only while the User is
           // still on its owning Gym; if they switched Gym during the wait,
@@ -1085,8 +1125,9 @@ export function WizardProvider({ children }: { children: ReactNode }) {
         }));
       } catch (error) {
         // A real (non-timeout) failure: no Retry banner is shown, so
-        // drop the remembered request and surface the error.
+        // drop the remembered request and its Gym label and surface the error.
         pendingSessionRequest.current = null;
+        update((s) => ({ ...s, sessionRetryGymName: null }));
         applyError(error);
       }
     } finally {

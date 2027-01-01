@@ -1,6 +1,6 @@
 import { AuthProvider, useAuth } from '../auth/AuthContext';
 import { ServicesProvider } from '../services';
-import { WizardProvider, useWizard, STEP_TITLES } from '../wizard/WizardContext';
+import { WizardProvider, useWizard, STEP_TITLES, STEP } from '../wizard/WizardContext';
 import { SignInStep, MyProfilesStep, SubscriptionStep, GymStep, TrainerProfileStep,
   ParticipantProfileStep, AddTrainerStep, RoomStep, SessionStep, ReservationStep,
   SessionsBrowseStep } from './Steps';
@@ -84,6 +84,13 @@ export function Shell() {
             {wizard.adminTimedOut
               ? 'Propagation timed out while waiting for the Admin Profile to appear in Gym Management. Retry the wait.'
               : 'Propagation timed out. Retry the wait for the record to appear.'}
+            {wizard.waitFailureStep === STEP.session && wizard.sessionRetryGymName ? (
+              <span className="retry-target-gym">
+                {' '}
+                The Session will be created in the selected Gym (
+                {wizard.sessionRetryGymName}).
+              </span>
+            ) : null}
             <button type="button" className="button" onClick={() => void wizard.retryWait()}>
               Retry
             </button>

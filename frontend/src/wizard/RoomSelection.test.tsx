@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createFakeServices } from '../test/fakes';
 import { renderApp, asMock, seedAuth, fillSessionForm } from '../test/testUtils';
@@ -149,5 +149,72 @@ describe('Room selection', () => {
     await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
     expect(await screen.findByText(/Beta Room \(id: room-b1\)/)).toBeInTheDocument();
     expect(screen.queryByText(/Alpha Room/)).toBeNull();
+  });
+
+  it('does not add a Room to a Gym selected after creation started; the Room stays in its original Gym', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    asMock(services.gym.listGyms).mockResolvedValue([
+      { id: 'gym-1', name: 'Gym A' },
+      { id: 'gym-2', name: 'Gym B' },
+    ]);
+    // Gym A's new Room only appears in the read model after its creation
+    // resolves; Gym B already has its own Room.
+    let roomPropagated = false;
+    asMock(services.session.listRooms).mockImplementation(async (gymId: string) => {
+      if (gymId === 'gym-2') {
+        return [{ id: 'room-2', name: 'Room Two' }];
+      }
+      return roomPropagated ? [{ id: 'room-1', name: 'Race Room' }] : [];
+    });
+    // Hold the Gym A createRoom POST open until after the Gym switch.
+    let resolveCreateRoom!: (room: RoomResponse) => void;
+    const createRoomGate = new Promise<RoomResponse>((resolve) => {
+      resolveCreateRoom = resolve;
+    });
+    asMock(services.gym.createRoom).mockImplementation(async (gymId: string) => {
+      expect(gymId).toBe('gym-1');
+      return createRoomGate;
+    });
+    renderApp(services);
+
+    // Select Gym A and open its Room step (it has no Rooms yet).
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[0]);
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    expect(await screen.findByRole('heading', { name: 'Room' })).toBeInTheDocument();
+
+    // Start creating the Room in Gym A; the POST is held open.
+    await userEvent.type(screen.getByLabelText(/Room name/i), 'Race Room');
+    await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
+    await waitFor(() =>
+      expect(asMock(services.gym.createRoom)).toHaveBeenCalledWith('gym-1', { name: 'Race Room' }),
+    );
+
+    // Switch to Gym B before the creation resolves and open its Room step.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym B/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[1]);
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    expect(await screen.findByText(/Room Two \(id: room-2\)/)).toBeInTheDocument();
+
+    // Let the Gym A creation resolve and its propagation probe succeed.
+    roomPropagated = true;
+    resolveCreateRoom({ id: 'room-1', name: 'Race Room' });
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Gym B must not show or select the Room created for Gym A.
+    expect(screen.queryByText(/Race Room \(id: room-1\)/)).toBeNull();
+    expect(screen.queryByText(/\(selected\)/)).toBeNull();
+    expect(screen.getByText(/Room Two \(id: room-2\)/)).toBeInTheDocument();
+
+    // Switch back to Gym A: the Room belongs there and is listed on reload.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[0]);
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    expect(await screen.findByText(/Race Room \(id: room-1\)/)).toBeInTheDocument();
   });
 });

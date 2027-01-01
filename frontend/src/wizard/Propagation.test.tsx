@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import { screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { createFakeServices } from '../test/fakes';
 import {
   renderApp,
@@ -12,6 +12,35 @@ import {
 import { setWaitConfig } from '../wizard/wait';
 import { ApiError } from '../api/http';
 import type { CreateSessionRequest, SessionResponse } from '../api/types';
+import { ServicesProvider } from '../services';
+import { AuthProvider } from '../auth/AuthContext';
+import { WizardProvider, useWizard } from '../wizard/WizardContext';
+import { Shell } from '../components/App';
+
+// Test-only control that invokes the same wizard action the global Retry
+// button uses, so a test can prove the Retry action is disarmed after a
+// successful manual resubmit even once the Retry button has unmounted.
+function RetryActionProbe() {
+  const { retryWait } = useWizard();
+  return (
+    <button type="button" onClick={() => void retryWait()}>
+      invoke-retry-action
+    </button>
+  );
+}
+
+function renderAppWithRetryProbe(services: ReturnType<typeof createFakeServices>) {
+  return render(
+    <ServicesProvider services={services}>
+      <AuthProvider>
+        <WizardProvider>
+          <Shell />
+          <RetryActionProbe />
+        </WizardProvider>
+      </AuthProvider>
+    </ServicesProvider>,
+  );
+}
 
 function sessionResponse(id: string, request: Omit<CreateSessionRequest, 'trainerId'>): SessionResponse {
   return {
@@ -519,5 +548,76 @@ describe('Trainer/Participant propagation waits', () => {
     asMock(services.session.listParticipantSessions).mockResolvedValue([]);
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect(services.session.createReservation).not.toHaveBeenCalled();
+  });
+
+  it('cannot create the Session again through Retry after a successful manual resubmit', async () => {
+    const services = createFakeServices();
+    setWaitConfig({ intervalMs: 5, timeoutMs: 40 });
+    asMock(services.session.createSession).mockRejectedValue(
+      new ApiError(404, 'Trainer not found'),
+    );
+    renderAppWithRetryProbe(services);
+    await goToSessionStep();
+    await fillSessionForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Create Session' }));
+
+    // The Trainer never propagates: the bounded wait times out and Retry arms.
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+    const callsAtTimeout = asMock(services.session.createSession).mock.calls.length;
+    expect(callsAtTimeout).toBeGreaterThan(1);
+
+    // The User fixes nothing about the Gym/Room but re-submits by hand after
+    // the service recovers; this single attempt creates the Session.
+    asMock(services.session.createSession).mockImplementation(
+      async (_roomId: string, request: CreateSessionRequest) => sessionResponse('session-1', request),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Create Session' }));
+    expect(await screen.findByText('Session id: session-1')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument(),
+    );
+    const callsAfterResubmit = asMock(services.session.createSession).mock.calls.length;
+    expect(callsAfterResubmit).toBe(callsAtTimeout + 1);
+
+    // Invoke the exact wizard action the Retry button runs: it must be
+    // disarmed (the pending request was cleared and the failure step reset),
+    // so no second createSession POST is issued.
+    await userEvent.click(screen.getByRole('button', { name: 'invoke-retry-action' }));
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(asMock(services.session.createSession).mock.calls.length).toBe(callsAfterResubmit);
+    expect(screen.getAllByText('Session id: session-1')).toHaveLength(1);
+  });
+
+  it('names the target Gym in the Session Retry banner after switching Gym', async () => {
+    const services = createFakeServices();
+    setWaitConfig({ intervalMs: 5, timeoutMs: 40 });
+    asMock(services.gym.listGyms).mockResolvedValue([
+      { id: 'gym-1', name: 'Gym A' },
+      { id: 'gym-2', name: 'Gym B' },
+    ]);
+    asMock(services.session.createSession).mockRejectedValue(
+      new ApiError(404, 'Trainer not found'),
+    );
+    renderApp(services);
+    await goToSessionStep();
+    await fillSessionForm();
+    await userEvent.click(screen.getByRole('button', { name: 'Create Session' }));
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeInTheDocument();
+
+    // Switch to Gym B while the Session Retry stays armed (Session creation
+    // is bound to the Gym A Room captured at submit time).
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym B/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[1]);
+
+    // The Retry banner remains and names the Gym the Session will be created
+    // in, not the Gym currently being viewed.
+    const retryButton = await screen.findByRole('button', { name: 'Retry' });
+    const retryBanner = retryButton.closest('.form-error') ?? retryButton.parentElement;
+    expect(retryBanner).not.toBeNull();
+    expect(retryBanner).toHaveTextContent(
+      /Session will be created in the selected Gym \(Gym A\)/,
+    );
+    expect(retryBanner).not.toHaveTextContent(/Gym B/);
   });
 });
