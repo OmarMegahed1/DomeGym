@@ -308,6 +308,18 @@ export function WizardProvider({ children }: { children: ReactNode }) {
     update((s) => ({ ...s, error: message }));
   };
 
+  // Dismisses a stale global error when the User starts a fresh attempt.
+  // The clear is synchronous at attempt start, so it can never erase an
+  // error a newer attempt has yet to produce; success updates then preserve
+  // the latest state through their functional setState spread. It deliberately
+  // leaves waitFailed/waitFailureStep untouched and skips the error while a
+  // propagation Retry banner is pending, so an unrelated action cannot dismiss
+  // that banner's feedback or its Retry (the banner itself is driven by
+  // waitFailed and the remembered pending-* refs).
+  const dismissStaleError = (): void => {
+    update((s) => (s.waitFailed ? s : { ...s, error: null }));
+  };
+
   const runWait = async (
     step: number,
     description: string,
@@ -549,6 +561,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const createProfile = async (kind: ProfileKind): Promise<void> => {
+    dismissStaleError();
     const user = readStoredAuth();
     if (!user) {
       update((s) => ({ ...s, error: 'You must be signed in first.' }));
@@ -617,6 +630,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const createSubscription = async (): Promise<void> => {
+    dismissStaleError();
     const user = readStoredAuth();
     if (!user) {
       update((s) => ({ ...s, error: 'You must be signed in first.' }));
@@ -727,6 +741,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const createGym = async (name: string): Promise<void> => {
+    dismissStaleError();
     if (!state.subscription) {
       update((s) => ({ ...s, error: 'Create a Subscription first.' }));
       return;
@@ -821,6 +836,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const addTrainerToGym = async (): Promise<void> => {
+    dismissStaleError();
     if (!state.gymId || !state.trainerId) {
       update((s) => ({ ...s, error: 'Select a Gym and a Trainer Profile first.' }));
       return;
@@ -867,6 +883,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const createRoom = async (name: string): Promise<void> => {
+    dismissStaleError();
     // Freeze the owning Gym at submit time: the POST and the propagation wait
     // are async and the User may switch Gym meanwhile, but the Room is created
     // in (and probed/refreshed for) this Gym.
@@ -916,6 +933,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const deleteRoom = async (roomId: string): Promise<void> => {
+    dismissStaleError();
     if (!state.gymId) {
       update((s) => ({ ...s, error: 'Select a Gym first.' }));
       return;
@@ -1195,6 +1213,7 @@ export function WizardProvider({ children }: { children: ReactNode }) {
   };
 
   const cancelReservation = async (sessionId: string): Promise<void> => {
+    dismissStaleError();
     const participantId = state.participantId;
     if (!participantId) {
       update((s) => ({ ...s, error: 'Create a Participant Profile first.' }));
