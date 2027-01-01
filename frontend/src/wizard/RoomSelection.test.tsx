@@ -217,4 +217,64 @@ describe('Room selection', () => {
     await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
     expect(await screen.findByText(/Race Room \(id: room-1\)/)).toBeInTheDocument();
   });
+
+  it('never lists a syncing Room under a Gym selected mid-sync', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    asMock(services.gym.listGyms).mockResolvedValue([
+      { id: 'gym-1', name: 'Gym A' },
+      { id: 'gym-2', name: 'Gym B' },
+    ]);
+    // Gym A's initial Room load is empty; its propagation probe is then held
+    // open (the Room is "syncing"). Gym B already has its own Room.
+    let gym1RoomCalls = 0;
+    let resolveSync!: (rooms: RoomResponse[]) => void;
+    const syncGate = new Promise<RoomResponse[]>((resolve) => {
+      resolveSync = resolve;
+    });
+    asMock(services.session.listRooms).mockImplementation(async (gymId: string) => {
+      if (gymId === 'gym-2') {
+        return [{ id: 'room-2', name: 'Room Two' }];
+      }
+      gym1RoomCalls += 1;
+      if (gym1RoomCalls === 1) {
+        return [];
+      }
+      return syncGate;
+    });
+    renderApp(services);
+
+    // Gym A -> Room step; create a Room (POST resolves immediately, the
+    // optimistic row shows) and its propagation probe stays pending.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[0]);
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    await userEvent.type(screen.getByLabelText(/Room name/i), 'Sync Room');
+    await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
+    expect(await screen.findByText(/Sync Room \(id: room-1\)/)).toBeInTheDocument();
+    expect(
+      await screen.findByText('Waiting for the Room to propagate to Session Reservation'),
+    ).toBeInTheDocument();
+
+    // Switch to Gym B while Gym A's Room is still syncing.
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym B/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: 'Select' })[1]);
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    expect(await screen.findByText(/Room Two \(id: room-2\)/)).toBeInTheDocument();
+
+    // The syncing Gym A Room must not be rendered under Gym B.
+    expect(screen.queryByText(/Sync Room \(id: room-1\)/)).toBeNull();
+    expect(screen.queryByText(/\(selected\)/)).toBeNull();
+
+    // Let Gym A's sync finish; its post-success Gym A refresh is discarded
+    // because the selected Gym is now B, so the Room still does not leak in.
+    resolveSync([{ id: 'room-1', name: 'Sync Room' }]);
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    expect(screen.queryByText(/Sync Room \(id: room-1\)/)).toBeNull();
+    expect(screen.getByText(/Room Two \(id: room-2\)/)).toBeInTheDocument();
+  });
 });
