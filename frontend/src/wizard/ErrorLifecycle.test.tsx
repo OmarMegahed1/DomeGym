@@ -195,4 +195,94 @@ describe('Global error lifecycle', () => {
       expect(asMock(services.session.getSession).mock.calls.length).toBeGreaterThan(0),
     );
   });
+
+  it('clears a stale Subscription error when creation is retried successfully', async () => {
+    const services = createFakeServices();
+    renderApp(services);
+
+    // Wait for the restored Admin Profile id before submitting a Subscription.
+    await userEvent.click(screen.getByRole('button', { name: /2\. My Profiles/ }));
+    expect(await screen.findByText(/Admin Profile: admin-1/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /3\. Subscription/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Pro' }));
+
+    asMock(services.gym.createSubscription).mockRejectedValueOnce(
+      new ApiError(500, 'Sub boom'),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Create Subscription' }));
+    expect(await screen.findByText('Sub boom')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create Subscription' }));
+
+    expect(
+      await screen.findByText(/Subscription created: id=sub-1, type=Pro/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Sub boom')).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('clears a stale Add-Trainer conflict when the action is retried successfully', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    renderApp(services);
+
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Select' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /7\. Add Trainer to Gym/ }));
+    expect(await screen.findByText(/Trainer Profile id: trainer-1/)).toBeInTheDocument();
+
+    asMock(services.gym.addTrainer).mockRejectedValueOnce(
+      new ApiError(409, 'Trainer already added to gym'),
+    );
+    await userEvent.click(screen.getByRole('button', { name: 'Add Trainer to Gym' }));
+    expect(await screen.findByText(/Trainer already added/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Add Trainer to Gym' }));
+
+    expect(await screen.findByText('Trainer added to the Gym.')).toBeInTheDocument();
+    expect(screen.queryByText(/Trainer already added/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('clears a stale Room-limit error when Room creation is retried successfully', async () => {
+    const services = createFakeServices();
+    asMock(services.gym.listSubscriptions).mockResolvedValue([
+      { id: 'sub-1', subscriptionType: 'Pro' },
+    ]);
+    // First create fails; the retry creates room-c.
+    asMock(services.gym.createRoom)
+      .mockRejectedValueOnce(new ApiError(400, 'This gym has reached its room limit'))
+      .mockImplementation(async (_gymId: string, request: { name: string }) => ({
+        id: 'room-c',
+        name: request.name,
+      }));
+    // The Gym-selection room load (call 1) is empty; every later read (the
+    // propagation poll and the post-create refetch) sees the new Room.
+    let roomReadCount = 0;
+    asMock(services.session.listRooms).mockImplementation(async () => {
+      roomReadCount += 1;
+      return roomReadCount === 1 ? [] : [{ id: 'room-c', name: 'Studio 1' }];
+    });
+    renderApp(services);
+
+    await userEvent.click(screen.getByRole('button', { name: /4\. Gym/ }));
+    expect(await screen.findByText(/Gym A/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Select' }));
+
+    await userEvent.click(screen.getByRole('button', { name: /8\. Room/ }));
+    await userEvent.type(screen.getByLabelText(/Room name/i), 'Studio 1');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
+    expect(await screen.findByText(/room limit/i)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Create Room' }));
+
+    expect(await screen.findByText(/Studio 1 \(id: room-c\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/room limit/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });
